@@ -1,0 +1,23 @@
+syntax = "proto2";
+option optimize_for = LITE_RUNTIME;
+package remote_desktop;
+
+import "file_transfer.proto";
+
+// One reliable, ordered WebRTC channel per file. The receiver grants credit
+// only after local approval and after each chunk has been written.
+message UploadPacket {
+  oneof payload {
+    remoting.protocol.FileTransfer file = 1;
+    uint64 received_bytes = 2;
+  }
+}
+
+// One reliable bidirectional channel per authenticated support session.
+message ChatPacket {
+  optional uint64 id = 1;
+  oneof payload {
+    string text = 2;
+    uint64 delivered = 3;
+  }
+}

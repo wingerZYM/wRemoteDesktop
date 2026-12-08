@@ -1,0 +1,25 @@
+source_set("shell") {
+  configs += [ "//remote_desktop:product_version" ]
+  sources = [
+    "host_launcher.cc",
+    "host_launcher.h",
+    "shell.cc",
+    "shell.h",
+    "viewer_launcher.cc",
+    "viewer_launcher.h",
+    "viewer_status.cc",
+    "viewer_status.h",
+  ]
+  if (is_mac) {
+    sources += [
+      "mac/launcher_window.h",
+      "mac/launcher_window.mm",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+  public_deps = [ "//remote_desktop/app/l10n" ]
+  deps = [
+    "//base",
+    "//remote_desktop/shared:invitation",
+  ]
+}

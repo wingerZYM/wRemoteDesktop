@@ -1,0 +1,4 @@
+# /etc/systemd/system/coturn.service.d/reload.conf (coturn 4.6.1)
+[Service]
+ExecReload=
+ExecReload=/bin/kill -USR2 $MAINPID

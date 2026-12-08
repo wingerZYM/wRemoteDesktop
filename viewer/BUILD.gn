@@ -1,0 +1,174 @@
+source_set("viewport") {
+  sources = [
+    "viewport.cc",
+    "viewport.h",
+  ]
+}
+
+if (is_win || is_linux || is_mac) {
+  source_set("display_selection") {
+    sources = [
+      "display_selection.cc",
+      "display_selection.h",
+    ]
+    deps = [ "//remoting/proto" ]
+  }
+
+  action("prepare_client") {
+    script = "prepare_client.py"
+    client = "//remoting/client/common"
+    protocol = "//remoting/protocol"
+    ftl = "//remoting/signaling/ftl_signal_strategy.cc"
+    inputs = [
+      ftl,
+      "$client/remoting_client.cc",
+      "$client/remoting_client.h",
+      "$protocol/webrtc_connection_to_host.cc",
+      "$protocol/webrtc_connection_to_host.h",
+    ]
+    outputs = [
+      "$target_gen_dir/viewer_client.cc",
+      "$target_gen_dir/viewer_client.h",
+      "$target_gen_dir/viewer_ftl_signal_strategy.cc",
+      "$target_gen_dir/viewer_connection.cc",
+      "$target_gen_dir/viewer_connection.h",
+    ]
+    args = [
+      rebase_path(client, root_build_dir),
+      rebase_path(target_gen_dir, root_build_dir),
+      rebase_path(ftl, root_build_dir),
+    ]
+  }
+
+  if (is_linux) {
+    source_set("gtk_viewer_paint") {
+      sources = [
+        "linux/gl_frame.cc",
+        "linux/gl_frame.h",
+      ]
+      libs = [ "epoxy" ]
+      deps = [ "//base" ]
+      public_deps = [ ":viewport" ]
+    }
+
+    source_set("gtk_viewer_input") {
+      sources = [
+        "linux/viewer_input.cc",
+        "linux/viewer_input.h",
+      ]
+      configs += [ "//remote_desktop:gtk3" ]
+      public_deps = [
+        ":viewport",
+        "//remoting/proto",
+      ]
+      deps = [
+        "//remoting/protocol",
+        "//ui/events:dom_keycode_converter",
+      ]
+    }
+  }
+
+  if (is_win) {
+    source_set("viewer_paint") {
+      sources = [
+        "win/d2d_renderer.cc",
+        "win/d2d_renderer.h",
+        "win/viewer_paint.h",
+      ]
+      libs = [ "d2d1.lib", "d3d11.lib" ]
+    }
+  }
+
+  source_set("text_clipboard") {
+    sources = [ "text_clipboard.h" ]
+    public_deps = [ "//remote_desktop/shared:clipboard_text" ]
+    deps = [ "//base" ]
+    if (is_win) {
+      sources += [ "win/text_clipboard.cc" ]
+      deps += [
+        "//remoting/base",
+        "//remoting/host:clipboard",
+        "//remoting/proto",
+        "//remoting/protocol",
+      ]
+    } else if (is_mac) {
+      sources += [ "mac/text_clipboard.mm" ]
+      frameworks = [ "AppKit.framework" ]
+    } else {
+      sources += [ "linux/text_clipboard.cc" ]
+      configs += [ "//remote_desktop:gtk3" ]
+    }
+  }
+
+  source_set("viewer_core") {
+    configs += [ "//remote_desktop:product_version" ]
+    sources = [
+      "$target_gen_dir/viewer_client.cc",
+      "$target_gen_dir/viewer_ftl_signal_strategy.cc",
+      "$target_gen_dir/viewer_connection.cc",
+      "//remoting/client/common/client_status_observer.h",
+      "//remoting/client/common/frame_consumer_wrapper.cc",
+      "//remoting/client/common/frame_consumer_wrapper.h",
+      "session_clipboard.cc",
+      "session_clipboard.h",
+      "signaling_drain.cc",
+      "signaling_drain.h",
+      "viewer.cc",
+      "viewer.h",
+      "viewer_window.h",
+    ]
+    include_dirs = [ target_gen_dir ]
+    deps = [
+    "//remote_desktop/app/l10n",
+      ":display_selection",
+      ":prepare_client",
+      ":text_clipboard",
+      ":viewport",
+      "//base",
+      "//components/webrtc:thread_wrapper",
+      "//mojo/core/embedder",
+      "//net",
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/shared:session_transport",
+      "//remote_desktop/shared:signaling_url_loader",
+      "//remote_desktop/shared:upload",
+      "//remoting/base",
+      "//remoting/proto",
+      "//remoting/protocol",
+      "//remoting/signaling",
+      "//services/network:network_service",
+      "//services/network/public/cpp",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    if (is_win) {
+      sources += [ "win/viewer_window.cc" ]
+      deps += [
+        ":viewer_paint",
+        "//ui/events:dom_keycode_converter",
+      ]
+    } else if (is_mac) {
+      sources += [
+        "mac/image_paint.h",
+        "mac/metal_paint.h",
+        "mac/metal_paint.mm",
+        "mac/viewer_canvas.h",
+        "mac/viewer_window.mm",
+      ]
+      frameworks = [
+        "AppKit.framework",
+        "CoreGraphics.framework",
+        "Metal.framework",
+        "QuartzCore.framework",
+      ]
+      deps += [ "//ui/events:events", "//ui/events:dom_keycode_converter" ]
+    } else {
+      sources += [ "linux/viewer_window.cc" ]
+      configs += [ "//remote_desktop:gtk3" ]
+      deps += [
+        ":gtk_viewer_input",
+        ":gtk_viewer_paint",
+        "//remote_desktop/shared:gtk_conversation",
+      ]
+    }
+  }
+}

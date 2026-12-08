@@ -1,0 +1,5 @@
+declare_args() {
+  wrd_linux_hardware_encoding = true
+  # Architecture-independent GStreamer SDK headers; load the runtime optionally.
+  wrd_gstreamer_include_dir = "/usr/include/gstreamer-1.0"
+}

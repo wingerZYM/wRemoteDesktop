@@ -1,0 +1,6 @@
+# Both roles link these adapted implementations ahead of Chromium's archives.
+wrd_session_transport_sources = [
+  "$root_gen_dir/remote_desktop/shared/session_transport.cc",
+  "$root_gen_dir/remote_desktop/shared/session_transport_context.cc",
+  "$root_gen_dir/remote_desktop/shared/session_stream_packet_socket.cc",
+]

@@ -1,0 +1,21 @@
+# Public IPv4 endpoint for wrd.alundra.uk. Run alongside nginx.conf.example.
+defaults
+    mode tcp
+    timeout connect 5s
+    timeout client 1h
+    timeout server 1h
+
+frontend shared443
+    bind 0.0.0.0:443
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req.ssl_hello_type 1 }
+    acl wrd_name req.ssl_sni -i wrd.alundra.uk
+    acl wrd_turn req.ssl_alpn -m str stun.turn
+    use_backend turn_tls if wrd_name wrd_turn
+    default_backend https_sites
+
+backend https_sites
+    server web 127.0.0.1:8443 send-proxy-v2
+
+backend turn_tls
+    server relay 127.0.0.1:5349

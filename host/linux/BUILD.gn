@@ -1,0 +1,134 @@
+import("//remote_desktop/host/codec/linux_options.gni")
+
+assert(is_linux)
+
+action("prepare_continue_prompt") {
+  script = "../prepare_continue.py"
+  inputs = [ "//remoting/host/continue_window_linux.cc" ]
+  outputs = [ "$target_gen_dir/continue_prompt.cc" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_sharing_indicator") {
+  script = "../prepare_sharing.py"
+  inputs = [ "//remoting/host/disconnect_window_linux.cc" ]
+  outputs = [ "$target_gen_dir/sharing_indicator.cc" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_lifetime") {
+  script = "../prepare_host.py"
+  inputs = [
+    "//remoting/host/it2me_desktop_environment.cc",
+    "//remoting/signaling/ftl_signal_strategy.cc",
+    "//remoting/host/it2me/it2me_host.cc",
+    "//remoting/host/peer_session_impl.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/host_desktop_environment.cc",
+    "$target_gen_dir/host_ftl_signal_strategy.cc",
+    "$target_gen_dir/support_host.cc",
+    "$target_gen_dir/support_peer.cc",
+  ]
+  args = [ "--linux" ] + rebase_path(inputs + outputs, root_build_dir)
+}
+
+source_set("host_core") {
+  configs += [ "//remoting/build/config:version" ]
+  sources = [
+    "../consent_dialog.cc",
+    "../consent_dialog.h",
+    "../sharing_indicator.h",
+    "../consent_sender.cc",
+    "../consent_sender.h",
+    "../host.cc",
+    "../session_files.cc",
+    "../session_files.h",
+    "conversation_window.cc",
+    "conversation_window.h",
+    "../host.h",
+    "../host_context.cc",
+    "../host_context.h",
+    "../host_platform.h",
+
+    # Build the IT2Me sources with our per-request consent and lifetime hooks.
+    # Linking the upstream common source_set here would define them twice.
+    # Included by the upstream source only inside a Windows platform guard.
+    "//remoting/host/elevated_native_messaging_host.h",
+    "//remoting/host/launch_native_messaging_host_process.h",
+    "//remoting/host/it2me/it2me_confirmation_dialog.h",
+    "//remoting/host/it2me/it2me_confirmation_dialog_proxy.cc",
+    "//remoting/host/it2me/it2me_confirmation_dialog_proxy.h",
+    "//remoting/host/it2me/it2me_host.h",
+    "//remoting/host/it2me/it2me_native_messaging_host.cc",
+    "//remoting/host/it2me/it2me_native_messaging_host.h",
+    "//remoting/host/it2me/reconnect_params.cc",
+    "//remoting/host/it2me/reconnect_params.h",
+    "wayland_clipboard.cc",
+    "wayland_clipboard.h",
+    "wayland_portal.cc",
+    "wayland_portal.h",
+    "wayland_strategy.cc",
+    "wayland_strategy.h",
+    "host_platform.cc",
+    "sharing_ui.h",
+    "sharing_ui.cc",
+    "host_platform.h",
+  ]
+  sources += get_target_outputs(":prepare_lifetime")
+  sources += get_target_outputs(":prepare_continue_prompt")
+  sources += get_target_outputs(":prepare_sharing_indicator")
+  configs += [ "//remote_desktop:gtk3" ]
+  libs = [ "X11" ]
+  inputs = [ "$root_gen_dir/remoting/resources/zh-CN.pak" ]
+  cflags_cc =
+      [ "--embed-dir=" +
+        rebase_path("$root_gen_dir/remoting/resources", root_build_dir) ]
+  deps = [
+    "//remote_desktop/app/l10n",
+    ":prepare_lifetime",
+    ":prepare_continue_prompt",
+    ":prepare_sharing_indicator",
+    "//base",
+    "//components/policy:policy_code_generate",
+    "//components/webrtc:thread_wrapper",
+    "//extensions/browser/api/messaging:native_messaging",
+    "//google_apis",
+    "//mojo/core/embedder",
+    "//net",
+    "//remote_desktop/shared:clipboard_text",
+    "//remote_desktop/shared:gtk_conversation",
+    "//remote_desktop/shared:upload",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared:session_transport",
+    "//remote_desktop/shared:signaling_url_loader",
+    "//remoting/base",
+    "//remoting/base:authorization",
+    "//remoting/base:errors",
+    "//remoting/base:logging",
+    "//remoting/base:session_policies",
+    "//remoting/host:common",
+    "//remoting/host:platform_interfaces",
+    "//remoting/host:settings",
+    "//remoting/host/file_transfer",
+    "//remoting/host/input_monitor",
+    "//remoting/host/it2me:constants",
+    "//remoting/host/it2me:helpers",
+    "//remoting/host/linux:x11",
+    "//remoting/host/linux:platform_impls",
+    "//remoting/host/native_messaging",
+    "//remoting/proto",
+    "//remoting/proto/ftl/v1:ftl_messages",
+    "//remoting/protocol",
+    "//remoting/resources:strings",
+    "//remoting/signaling",
+    "//services/network:network_service",
+    "//services/network/public/cpp",
+    "//third_party/webrtc_overrides:webrtc_component",
+    "//ui/base",
+    "//ui/gfx/x",
+  ]
+  if (wrd_linux_hardware_encoding) {
+    deps += [ "//remote_desktop/host/codec:encoders" ]
+  }
+}

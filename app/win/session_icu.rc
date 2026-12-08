@@ -1,0 +1,3 @@
+#include "app_ids.h"
+
+IDR_COMPRESSED_ICU BINDATA "wrd_icu.br"

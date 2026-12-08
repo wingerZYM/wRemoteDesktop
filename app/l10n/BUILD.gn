@@ -1,0 +1,26 @@
+source_set("l10n") {
+  sources = [
+    "language.cc",
+    "language.h",
+    "messages.inc",
+  ]
+  configs += [ "//remote_desktop:product_version" ]
+  deps = [ "//base" ]
+  if (is_linux) {
+    sources += [
+      "gtk_language.cc",
+      "gtk_language.h",
+    ]
+    configs += [ "//remote_desktop:gtk3" ]
+  }
+  if (is_mac) {
+    sources += [
+      "mac_language.h",
+      "mac_language.mm",
+    ]
+    frameworks = [
+      "AppKit.framework",
+      "CoreFoundation.framework",
+    ]
+  }
+}

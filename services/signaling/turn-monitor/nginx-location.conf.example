@@ -1,0 +1,11 @@
+# Include inside the TLS vhost using validated PROXY protocol addresses.
+location = /.well-known/wrd-turn-monitor {
+    allow 192.0.2.1/32;    # External monitor's public IPv4.
+    allow 2001:db8::1/128; # External monitor's public IPv6.
+    deny all;
+    limit_except GET { deny all; }
+    alias /run/wrd-turn-credential/envelope;
+    default_type application/octet-stream;
+    add_header Cache-Control "no-store" always;
+    access_log off;
+}

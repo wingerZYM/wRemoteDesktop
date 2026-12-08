@@ -1,0 +1,437 @@
+import("//remote_desktop/host/codec/linux_options.gni")
+import("//remote_desktop/host/codec/mac_options.gni")
+
+import("//remote_desktop/host/win/h264/options.gni")
+
+if (is_mac || is_linux) {
+  if (is_mac) {
+    _sharing_ui_test = "mac_sharing_language_test"
+  } else {
+    _sharing_ui_test = "gtk_sharing_language_test"
+  }
+  executable(_sharing_ui_test) {
+    testonly = true
+    deps = [ "//base", "//remote_desktop/app/l10n" ]
+    if (is_mac) {
+      sources = [ "mac_sharing_language_test.mm", "../host/mac/sharing_ui.mm" ]
+      frameworks = [ "AppKit.framework" ]
+    } else {
+      sources = [ "gtk_sharing_language_test.cc", "../host/linux/sharing_ui.cc" ]
+      configs += [ "//remote_desktop:gtk3" ]
+    }
+  }
+}
+
+if (is_linux || is_win) {
+  executable("signaling_quota_test") {
+    testonly = true
+    sources = [ "signaling_quota_test.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/services/signaling",
+    ]
+  }
+}
+
+executable("host_launcher_test") {
+  testonly = true
+  sources = [ "host_launcher_test.cc" ]
+  deps = [
+    "//base",
+    "//remote_desktop/app:shell",
+  ]
+}
+
+executable("viewer_launcher_test") {
+  testonly = true
+  sources = [ "viewer_launcher_test.cc" ]
+  deps = [
+    "//base",
+    "//remote_desktop/app:shell",
+  ]
+}
+
+executable("desktop_core_test") {
+  testonly = true
+  sources = [ "desktop_core_test.cc" ]
+  deps = [
+    "//remote_desktop/shared:invitation",
+    "//remote_desktop/viewer:viewport",
+  ]
+}
+
+if (is_mac) {
+  executable("mac_host_clipboard_init_test") {
+    testonly = true
+    sources = [ "mac_host_clipboard_init_test.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/host/mac:host_core",
+      "//remoting/host:clipboard",
+    ]
+  }
+
+  executable("mac_conversation_panel_test") {
+    testonly = true
+    sources = [ "mac_conversation_panel_test.mm" ]
+    deps = [
+      "//base",
+      "//remote_desktop/shared:upload",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+
+  executable("mac_host_clipboard_test") {
+    testonly = true
+    sources = [ "mac_host_clipboard_test.mm" ]
+    sources += [ "../host/text_clipboard.cc", "../host/text_clipboard.h" ]
+    deps = [
+      "//remote_desktop/viewer:text_clipboard",
+      "//base",
+      "//remoting/base",
+      "//remoting/host:clipboard",
+      "//remoting/proto",
+      "//remoting/protocol",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+
+  executable("mac_viewer_paint_test") {
+    testonly = true
+    sources = [ "verify_mac_viewer_paint.mm" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:viewer_core",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    frameworks = [ "AppKit.framework", "QuartzCore.framework" ]
+  }
+
+  executable("mac_viewer_disconnect_test") {
+    testonly = true
+    sources = [
+      "../app/mac/viewer_app.mm",
+      "mac_viewer_disconnect_test.mm",
+    ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/viewer:viewer_core",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+
+  executable("mac_host_launcher_test") {
+    testonly = true
+    sources = [
+      "../app/mac/host_app.mm",
+      "../host/host.h",
+      "../host/mac/host_platform.h",
+      "../shared/mac/local_action.h",
+      "mac_host_launcher_test.mm",
+    ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+      "//remote_desktop/shared:runtime",
+    ]
+    frameworks = [ "AppKit.framework", "CoreGraphics.framework" ]
+  }
+
+  executable("mac_host_permissions_test") {
+    testonly = true
+    sources = [
+      "../app/mac/host_app.mm",
+      "mac_host_permissions_test.mm",
+    ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+      "//remote_desktop/host/mac:host_core",
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/shared:upload",
+    ]
+    frameworks = [ "AppKit.framework" ]
+  }
+}
+
+if (is_mac || is_win) {
+  executable("mac_host_video_test") {
+    testonly = true
+    sources = [ "mac_host_video_test.cc" ]
+    deps = [
+      "//base",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    if (is_mac) {
+      deps += [ "//remoting/codec:encoder" ]
+    }
+  }
+}
+
+if (is_win || is_linux || is_mac) {
+  executable("session_icu_test") {
+    testonly = true
+    sources = [ "verify_session_icu.cc" ]
+    deps = [
+      "//base",
+      "//base:i18n",
+      "//remote_desktop:session_icu",
+      "//third_party/icu:icui18n",
+      "//url",
+    ]
+  }
+
+  executable("upload_peer_test") {
+    testonly = true
+    sources = [ "upload_peer_test.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/shared:upload",
+      "//remote_desktop/shared:upload_proto",
+      "//remoting/base",
+    ]
+    if (is_mac) {
+      deps += [ "//remote_desktop/host/mac:session_files" ]
+    }
+  }
+
+  executable("viewer_display_test") {
+    testonly = true
+    sources = [ "verify_display_selection.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:display_selection",
+      "//remoting/proto",
+      "//remoting/protocol",
+    ]
+  }
+}
+
+if (is_win || is_linux) {
+  executable("viewer_display_menu_test") {
+    testonly = true
+    sources = [ "verify_display_menu.cc" ]
+    include_dirs = [ "$root_gen_dir/remote_desktop/viewer" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:prepare_client",
+      "//remote_desktop/viewer:viewer_core",
+      "//remoting/proto",
+      "//services/network/public/cpp",
+    ]
+    if (is_linux) {
+      configs += [ "//remote_desktop:gtk3" ]
+    }
+  }
+}
+
+if (is_win) {
+  executable("win_upload_test") {
+    testonly = true
+    sources = [ "verify_win_upload.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/host:session_files",
+      "//remote_desktop/shared:upload",
+      "//remote_desktop/shared:upload_proto",
+      "//remoting/base",
+    ]
+  }
+
+  executable("win_clipboard_test") {
+    testonly = true
+    sources = [ "verify_win_clipboard.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:text_clipboard",
+    ]
+    libs = [ "user32.lib" ]
+  }
+
+  executable("win_viewer_launcher_fixture") {
+    testonly = true
+    sources = [
+      "../app/win/app.cc",
+      "../app/win/app.rc",
+      "win_viewer_session_fixture.cc",
+    ]
+    defines = [ "WRD_PROGRAM_NAME=\"wRDViewer\"" ]
+    configs += [
+      "//build/config/win:windowed",
+      "//remote_desktop:product_version",
+    ]
+    configs -= [ "//build/config/win:console" ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+      "//remote_desktop/shared:runtime",
+    ]
+    libs = [ "user32.lib", "ws2_32.lib" ]
+  }
+
+  executable("win_host_timeout_fixture") {
+    testonly = true
+    sources = [
+      "../app/win/app.cc",
+      "../app/win/app.rc",
+      "../host/host.h",
+      "../app/win/host_launcher_view.cc",
+      "win_host_timeout_fixture.cc",
+    ]
+    defines = [
+      "REMOTE_DESKTOP_HOST",
+      "WRD_PROGRAM_NAME=\"wRDHost\"",
+    ]
+    configs += [
+      "//build/config/win:windowed",
+      "//remote_desktop:product_version",
+    ]
+    configs -= [ "//build/config/win:console" ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+      "//remote_desktop/shared:runtime",
+    ]
+    libs = [ "user32.lib", "ws2_32.lib" ]
+  }
+
+  executable("viewer_paint_test") {
+    testonly = true
+    sources = [ "verify_viewer_paint.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:viewer_paint",
+    ]
+    libs = [
+      "dwmapi.lib",
+      "gdi32.lib",
+      "user32.lib",
+    ]
+  }
+}
+
+if (is_linux) {
+  executable("gtk_viewer_launcher_fixture") {
+    testonly = true
+    sources = [
+      "../app/linux/main.cc",
+      "../app/linux/viewer_app.cc",
+      "../app/linux/viewer_app.h",
+      "../viewer/viewer.h",
+      "gtk_viewer_session_fixture.cc",
+    ]
+    defines = [ "WRD_PROGRAM_NAME=\"wRDViewer\"" ]
+    configs += [
+      "//remote_desktop:gtk3",
+      "//remote_desktop:product_version",
+    ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app:shell",
+    ]
+  }
+
+  executable("gtk_upload_dialog_test") {
+    testonly = true
+    sources = [ "verify_gtk_upload_dialog.cc" ]
+    configs += [ "//remote_desktop:gtk3" ]
+    deps = [
+      "//base",
+      "//remote_desktop/shared:gtk_conversation",
+      "//remote_desktop/shared:upload",
+    ]
+  }
+
+  executable("gtk_viewer_paint_test") {
+    testonly = true
+    sources = [ "verify_gtk_viewer_paint.cc" ]
+    configs += [ "//remote_desktop:gtk3" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:gtk_viewer_paint",
+    ]
+  }
+
+  executable("gtk_viewer_input_test") {
+    testonly = true
+    sources = [ "verify_gtk_viewer_input.cc" ]
+    configs += [ "//remote_desktop:gtk3" ]
+    deps = [
+      "//base",
+      "//remote_desktop/viewer:gtk_viewer_input",
+      "//remoting/protocol",
+    ]
+  }
+}
+
+if (is_win && wrd_windows_h264) {
+  executable("windows_h264_test") {
+    testonly = true
+    sources = [ "windows_h264_test.cc" ]
+    deps = [
+      "//base",
+      "//media",
+      "//remote_desktop/host/win/h264:accelerator",
+      "//remote_desktop/host/codec:encoders",
+      "//remoting/protocol",
+      "//remote_desktop/viewer/win/h264:decoder",
+      "//remote_desktop/viewer:viewer_paint",
+      "//third_party/libyuv",
+      "//remoting/codec:encoder",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+}
+
+if ((is_mac && wrd_mac_hardware_encoding) || (is_linux && wrd_linux_hardware_encoding)) {
+  _name = "mac_host_codec_test"
+  if (is_linux) {
+    _name = "linux_host_codec_test"
+  }
+  executable(_name) {
+    testonly = true
+    sources = [ "host_codec_test.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/host/codec:encoders",
+      "//remoting/codec:encoder",
+      "//remoting/protocol",
+      "//third_party/openh264:decoder",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    if (is_mac) {
+      deps += [ "//remote_desktop/viewer/mac/codec:decoder" ]
+      frameworks = [ "VideoToolbox.framework" ]
+    } else {
+      deps += [ "//remote_desktop/viewer/linux/codec:decoder" ]
+    }
+  }
+}
+
+if (is_linux) {
+  executable("turn_socket_probe") {
+    testonly = true
+    sources = [
+      "turn_socket_probe.cc",
+      "$root_gen_dir/remote_desktop/shared/session_stream_packet_socket.cc",
+    ]
+    deps = [
+      "//base",
+      "//components/webrtc:net_address_utils",
+      "//remote_desktop/shared:prepare_transport",
+      "//remote_desktop/shared:runtime",
+      "//remoting/protocol",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+}

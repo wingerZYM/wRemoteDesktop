@@ -1,0 +1,72 @@
+# 构建、打包与验证
+
+## 准备源码和工具链
+
+独立应用的正式分支是 `master`。按目标平台的 Chromium 构建说明准备 `depot_tools`、Python 3 及编译依赖，检出与本分支匹配的 Chromium **159.0.8154.100**，按该标签的 `DEPS` 同步依赖并运行 hooks。可在对应源码的 `docs/linux/build_instructions.md`、`docs/windows_build_instructions.md` 或 `docs/mac_build_instructions.md` 查看上游步骤。
+
+将本仓库检出为 Chromium 的 `src/remote_desktop`。在 `src` 下应同时能看到 `.gn`、`chrome/VERSION`、`remoting/` 和 `remote_desktop/tools/build.py`。本工程用 GN 从上游文件生成适配副本。下文的构建命令均在 `src` 下执行。
+
+| 目标 | 依赖与产物 |
+| --- | --- |
+| `linux-x64` | Chromium 的 Linux 工具链、sysroot、GTK 3、GStreamer 核心与 Plugins Base 开发头文件。在 Debian/Ubuntu 中，两个开发包为 `libgstreamer1.0-dev`、`libgstreamer-plugins-base1.0-dev`。生成含两个可执行文件的 tar.gz。 |
+| `win-x64` | 匹配该标签的 Windows 工具链和 SDK。159 的构建使用 Windows SDK 10.0.28000.0。生成含两个 EXE 的 ZIP。 |
+| `mac-arm64`、`mac-x64` | 原生构建使用 Xcode。Linux 交叉构建需自行准备 macOS 26.5 SDK（25F70）、匹配的 Darwin 链接工具和 Clang 运行库，以及 PATH 中的 `rcodesign`。每种架构各生成一个包含两个应用的 tar.gz。 |
+
+## 构建客户端
+
+| 构建系统 | 命令 |
+| --- | --- |
+| Windows PowerShell | `python remote_desktop/tools/build.py --platform win-x64` |
+| Linux | `python3 remote_desktop/tools/build.py --platform linux-x64` |
+| macOS | `python3 remote_desktop/tools/build.py --platform mac-arm64 mac-x64` |
+
+在 Linux 或 WSL 批量构建前，为 Chromium 配好各目标的依赖、Windows SDK 路径及可供交叉构建使用的 Apple SDK。若 Windows 工具链通过 ciopfs 提供，先挂载该工具链的大小写兼容视图。`build.py` 使用已有工具链调用 GN 和 Ninja。以下示例一次构建四个包。
+
+```sh
+python3 remote_desktop/tools/build.py --src-root . \
+  --platform win-x64 linux-x64 mac-arm64 mac-x64 \
+  --build-root out/wrd-build-159 -j 12
+```
+
+- 需要为交叉 Apple 工具链提供额外 GN 参数时，追加 `--mac-toolchain-args /path/to/mac-toolchain.gn`。Linux 交叉构建使用 `use_system_xcode=false`。
+- GStreamer 头文件位于自备 SDK 时，可追加 `--gstreamer-include-dir /path/to/include/gstreamer-1.0`。该参数只适用于包含 `linux-x64` 的构建。
+- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-1.3.1-159-win-x64.zip`。Host、Viewer 和信令共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
+
+macOS 打包会对整个 `.app` 做 ad-hoc 签名，任一签名失败即停止本批归档。在 Mac 上可在解压目录验证两个应用。面向普通用户分发时，另行完成 Developer ID 签名和公证。
+
+```sh
+codesign --verify --deep --strict --verbose=2 wRDHost.app
+codesign --verify --deep --strict --verbose=2 wRDViewer.app
+```
+
+## 单独构建信令服务
+
+Linux x64 可从同一份 Stable 源码构建 `wRDSignaling`。服务无需随包分发 `icudtl.dat`。
+
+```sh
+buildtools/linux64/gn gen out/wrd-signaling \
+  --root-target=//remote_desktop --root-pattern=//remote_desktop:wRDSignaling \
+  --args='target_os="linux" target_cpu="x64" is_debug=false is_component_build=false is_official_build=true symbol_level=0 chrome_pgo_phase=0 use_remoteexec=false'
+third_party/ninja/ninja -C out/wrd-signaling wRDSignaling
+out/wrd-signaling/wRDSignaling --version
+```
+
+部署所需的 systemd 单元和配置模板在 [services/signaling](../services/signaling/)。安装、签发授权及入口配置见[自建信令与 TURN](signaling-public-plan.md)。
+
+## 验证与代码入口
+
+在 Linux 上可对刚构建的信令运行以下回归。第一项启动临时本地实例，第二项使用临时日志检查容量告警。
+
+```sh
+python3 -B remote_desktop/tests/verify_linux_signaling.py out/wrd-signaling/wRDSignaling
+python3 -B remote_desktop/tests/verify_signaling_capacity.py
+```
+
+桌面回归按目标系统执行。Windows 启动器、Linux X11/Wayland 共享和 macOS 首帧分别有[Windows 脚本](../tests/verify_windows_viewer_disconnect.py)、[Linux 脚本](../tests/verify_linux_host.py)和 [Mac 脚本](../tests/verify_mac_first_frame.py)。用各脚本的 `--help` 查看需提供的两端程序、服务地址及测试主机。共享和文件确认保留实际用户操作。跨基线发布的验收范围见[发布路线](release-roadmap.md)。
+
+| 代码入口 | 职责 |
+| --- | --- |
+| [Host 启动器](../app/host_launcher.cc)、[Viewer 启动器](../app/viewer_launcher.cc)、[Viewer 状态](../app/viewer_status.cc) | 取码、取消、断开、失败提示和原窗口重连。 |
+| [host](../host/)、[viewer](../viewer/) | 三端会话、桌面采集、输入、编解码和画面显示。 |
+| [shared](../shared/) | 服务配置、会话网络、剪贴板、沟通与文件收发的共享实现。 |
+| [tests](../tests/) | 协议、窗口、跨平台互通及部署回归。 |

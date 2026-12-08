@@ -1,0 +1,18 @@
+assert(is_linux)
+
+source_set("decoder") {
+  sources = [
+    "decoder.cc",
+    "decoder.h",
+    "h264_dpb.cc",
+    "h264_dpb.h",
+  ]
+  deps = [
+    "//base",
+    "//media",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared/linux/gstreamer:runtime",
+    "//third_party/libyuv",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+}

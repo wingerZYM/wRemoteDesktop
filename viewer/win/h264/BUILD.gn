@@ -1,0 +1,22 @@
+assert(is_win)
+source_set("decoder") {
+  sources = [
+    "decode_surface.cc",
+    "decode_surface.h",
+    "decoder.cc",
+    "decoder.h",
+  ]
+  deps = [
+    "//base",
+    "//media",
+    "//remote_desktop/shared:runtime",
+    "//third_party/libyuv",
+    "//third_party/dav1d",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  libs = [
+    "mfplat.lib",
+    "mfuuid.lib",
+    "wmcodecdspuuid.lib",
+  ]
+}

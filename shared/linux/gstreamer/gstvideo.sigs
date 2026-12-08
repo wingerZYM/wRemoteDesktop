@@ -1,0 +1,6 @@
+GstEvent* gst_video_event_new_upstream_force_key_unit(GstClockTime time, gboolean all_headers, guint count);
+void gst_video_info_init(GstVideoInfo* info);
+gboolean gst_video_info_set_format(GstVideoInfo* info, GstVideoFormat format, guint width, guint height);
+gboolean gst_video_info_from_caps(GstVideoInfo* info, const GstCaps* caps);
+gboolean gst_video_frame_map(GstVideoFrame* frame, const GstVideoInfo* info, GstBuffer* buffer, GstMapFlags flags);
+void gst_video_frame_unmap(GstVideoFrame* frame);

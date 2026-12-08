@@ -1,0 +1,196 @@
+import("//remote_desktop/host/codec/linux_options.gni")
+import("//remote_desktop/host/codec/mac_options.gni")
+
+import("//third_party/protobuf/proto_library.gni")
+
+if (is_win || is_linux || is_mac) {
+  proto_library("upload_proto") {
+    sources = [ "upload.proto" ]
+    import_dirs = [ "//remoting/proto" ]
+    deps = [ "//remoting/proto" ]
+  }
+
+  source_set("upload") {
+    public_deps = [ "//remote_desktop/app/l10n" ]
+    sources = [
+      "conversation.cc",
+      "conversation.h",
+      "conversation_style.h",
+      "upload.cc",
+      "upload.h",
+      "upload_dialog.h",
+      "upload_file_common.cc",
+      "upload_file.h",
+    ]
+    deps = [
+      ":runtime",
+      ":upload_proto",
+      "//base",
+      "//net",
+      "//remoting/base",
+      "//remoting/proto",
+      "//remoting/protocol",
+    ]
+    if (is_win) {
+      sources += [ "win/conversation_panel.cc", "win/conversation_panel.h", "win/upload_dialog.cc", "win/upload_file.cc" ]
+      libs = [ "comctl32.lib", "ole32.lib", "shell32.lib", "user32.lib" ]
+    } else {
+      sources += [ "linux/upload_file.cc" ]
+      if (is_mac) {
+        sources += [ "mac/conversation_panel.h", "mac/conversation_panel.mm", "mac/local_action.h" ]
+        frameworks = [ "AppKit.framework", "CoreGraphics.framework" ]
+      }
+    }
+  }
+}
+
+if (is_linux) {
+  source_set("gtk_conversation") {
+    sources = [
+      "linux/conversation_panel.cc",
+      "linux/conversation_panel.h",
+      "linux/local_action.h",
+      "linux/upload_dialog.cc",
+      "linux/upload_dialog.h",
+    ]
+    configs += [ "//remote_desktop:gtk3" ]
+    deps = [ ":upload", "//base" ]
+  }
+}
+
+source_set("clipboard_text") {
+  sources = [ "clipboard_text.h" ]
+  public_deps = [ "//base" ]
+}
+
+source_set("invitation") {
+  sources = [
+    "consent_status.h",
+    "invitation.cc",
+    "invitation.h",
+  ]
+}
+
+if (is_win || is_linux || is_mac) {
+  source_set("signaling_url_loader") {
+    sources = [
+      "signaling_url_loader.cc",
+      "signaling_url_loader.h",
+    ]
+    deps = [
+      "//base",
+      "//mojo/public/cpp/bindings",
+      "//net",
+      "//remoting/base",
+      "//services/network/public/cpp",
+      "//url",
+    ]
+  }
+
+  import("session_transport.gni")
+
+  import("//remote_desktop/host/win/h264/options.gni")
+
+  action("prepare_transport") {
+    script = "prepare_transport.py"
+    inputs = [
+      "//remoting/protocol/webrtc_transport.cc",
+      "//remoting/protocol/transport_context.cc",
+      "//remoting/protocol/stream_packet_socket.cc",
+    ]
+    outputs = wrd_session_transport_sources
+    args = rebase_path(inputs + outputs, root_build_dir)
+    if (is_win && wrd_windows_h264) {
+      args += [ "--windows-h264" ]
+    } else if (is_mac || is_linux) {
+      if (is_mac) {
+        args += [ "--mac-decoder" ]
+      } else {
+        args += [ "--linux-decoder" ]
+      }
+      if ((is_mac && wrd_mac_hardware_encoding) ||
+          (is_linux && wrd_linux_hardware_encoding)) {
+        args += [ "--host-codecs" ]
+      }
+    }
+  }
+
+  source_set("session_transport") {
+    sources = get_target_outputs(":prepare_transport")
+    deps = [
+      ":prepare_transport",
+      ":runtime",
+      "//base",
+      "//components/webrtc:net_address_utils",
+      "//components/webrtc:thread_wrapper",
+      "//remoting/base",
+      "//remoting/base:authorization",
+      "//remoting/base:logging",
+      "//remoting/protocol",
+      "//services/network/public/cpp",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    if (is_win && wrd_windows_h264) {
+      deps += [ "//remote_desktop/viewer/win/h264:decoder" ]
+    } else if (is_mac) {
+      deps += [ "//remote_desktop/viewer/mac/codec:decoder" ]
+    } else if (is_linux) {
+      deps += [ "//remote_desktop/viewer/linux/codec:decoder" ]
+    }
+  }
+
+  action("prepare_turn_tls") {
+    script = "prepare_turn_tls.py"
+    inputs = [
+      "//net/socket/ssl_client_socket_impl.h",
+      "//net/socket/ssl_client_socket_impl.cc",
+    ]
+    outputs = [
+      "$target_gen_dir/turn_ssl_client_socket.h",
+      "$target_gen_dir/turn_ssl_client_socket.cc",
+    ]
+    args = rebase_path(inputs + outputs, root_build_dir)
+  }
+
+  source_set("runtime") {
+    sources = get_target_outputs(":prepare_turn_tls") + [
+      "turn_tls_stream.cc",
+      "turn_tls_stream.h",
+      "network_context.cc",
+      "network_context.h",
+      "peer_certificate.cc",
+      "peer_certificate.h",
+      "public_http.cc",
+      "public_http.h",
+      "runtime.cc",
+      "runtime.h",
+      "service_connection.cc",
+      "tls.cc",
+      "tls.h",
+    ]
+    public_deps = [ ":invitation" ]
+    deps = [
+      ":prepare_turn_tls",
+      "//base",
+      "//base:i18n",
+      "//crypto",
+      "//net",
+      "//third_party/boringssl",
+      "//url",
+    ]
+    if (is_win) {
+      libs = [ "ws2_32.lib" ]
+      sources += [
+        "win/resolve_certificate.cc",
+        "win/session_pipe.cc",
+        "win/socket.cc",
+        "win/socket.h",
+      ]
+    } else {
+      sources += [
+        "linux/resolve_certificate.cc",
+        "linux/session_io.cc",
+      ]
+    }
+  }
+}

@@ -1,0 +1,343 @@
+import("//remote_desktop/host/codec/linux_options.gni")
+import("//remote_desktop/host/codec/mac_options.gni")
+import("//remote_desktop/host/win/h264/options.gni")
+
+assert(is_win || is_linux || is_mac, "Choose a desktop target OS.")
+
+_release = read_file("VERSION", "scope")
+_major = _release.MAJOR
+_minor = _release.MINOR
+_patch = _release.PATCH
+foreach(component, [ _major, _minor, _patch ]) {
+  assert(component >= 0 && component <= 65535,
+         "VERSION components must fit a Windows version word (0..65535).")
+}
+_product_version = "$_major.$_minor.$_patch"
+_chromium = read_file("//chrome/VERSION", "scope")
+_chromium_major = _chromium.MAJOR
+
+config("product_version") {
+  defines = [
+    "WRD_PRODUCT_VERSION=\"$_product_version\"",
+    "WRD_DISPLAY_VERSION=\"$_product_version ($_chromium_major)\"",
+  ]
+  if (is_win) {
+    defines += [ "WRD_FILE_VERSION=$_major,$_minor,$_patch,0" ]
+  }
+}
+
+if (is_win || is_linux || is_mac) {
+  import("//third_party/icu/config.gni")
+  # Official desktop builds embed the full Chromium ICU package. When ICU is
+  # already linked statically, use Chromium's regular initialization.
+  _embed_compressed_icu = (is_official_build || is_mac) && icu_use_data_file
+  if (_embed_compressed_icu) {
+    assert(icu_use_stub_data,
+           "Compressed ICU needs the ICU library without linked-in data.")
+    action("compress_icu") {
+      script = "app/compress_icu.py"
+      encoder = "//third_party/brotli:brotli($host_toolchain)"
+      encoder_path = get_label_info(encoder, "root_out_dir") + "/brotli"
+      if (host_os == "win") {
+        encoder_path += ".exe"
+      }
+      deps = [ encoder ]
+      inputs = [
+        encoder_path,
+        "//third_party/icu/common/icudtl.dat",
+      ]
+      outputs = [
+        "$target_gen_dir/wrd_icu.br",
+        "$target_gen_dir/wrd_icu_size.h",
+      ]
+      args = rebase_path(inputs + outputs, root_build_dir)
+    }
+  }
+  source_set("session_icu") {
+    sources = [ "app/session_icu.h" ]
+    if (!_embed_compressed_icu) {
+      sources += [ "app/session_icu.cc" ]
+      deps = [ "//base:i18n" ]
+    } else {
+      sources += [ "app/compressed_session_icu.cc" ]
+      inputs = get_target_outputs(":compress_icu")
+      include_dirs = [ target_gen_dir ]
+      deps = [
+        ":compress_icu",
+        "//base",
+        "//base:i18n",
+        "//third_party/brotli:dec",
+        "//third_party/icu:icuuc",
+      ]
+      if (is_win) {
+        sources += [ "app/win/session_icu.rc" ]
+      } else {
+        cflags_cc =
+            [ "--embed-dir=" + rebase_path(target_gen_dir, root_build_dir) ]
+        if (is_linux) {
+          deps += [ "//third_party/icu:icui18n" ]
+        }
+      }
+    }
+  }
+}
+
+if (is_win) {
+  import("//remoting/host/predefines_win.gni")
+  assert(!is_component_build && (!icu_use_data_file || _embed_compressed_icu),
+         "Windows sessions need a static build with embedded ICU.")
+  action("host_resources") {
+    script = "host/win/prepare_resources.py"
+    deps = [ "//remoting/host/win:remoting_windows_resources" ]
+    inputs = [
+      "$root_gen_dir/remoting/core.rc",
+      "host/win/sharing_dialog.rc",
+    ]
+    outputs = [ "$target_gen_dir/host_resources.rc" ]
+    args = rebase_path(inputs + outputs, root_build_dir)
+  }
+} else if (is_linux) {
+  import("//build/config/linux/pkg_config.gni")
+  assert(!icu_use_data_file || _embed_compressed_icu,
+         "Linux Viewer needs embedded ICU.")
+
+  pkg_config("gtk3") {
+    packages = [
+      "gmodule-2.0",
+      "gthread-2.0",
+      "gtk+-3.0",
+    ]
+  }
+} else if (is_mac) {
+  import("//build/config/mac/rules.gni")
+
+  declare_args() {
+    # tools/build.py signs the complete bundle after stripping.
+    wrd_mac_sign_after_link = false
+  }
+}
+
+foreach(role,
+        [
+          "Host",
+          "Viewer",
+        ]) {
+  app_name = "wRD" + role
+  if (is_mac) {
+    mac_app_bundle(app_name) {
+      info_plist = "app/mac/Info.plist"
+      extra_substitutions = [ "WRD_PRODUCT_VERSION=$_product_version" ]
+      configs += [ ":product_version" ]
+      defines = [ "WRD_PROGRAM_NAME=\"$app_name\"" ]
+      sources = [ "app/mac/main.mm" ]
+      deps = [
+        "//base:compiler_specific",
+        "//remote_desktop/app:shell",
+      ]
+      frameworks = [ "AppKit.framework" ]
+      if (wrd_mac_sign_after_link && host_os == "linux" &&
+          current_cpu == "arm64") {
+        ldflags = [ "-Wl,-no_adhoc_codesign" ]
+      }
+      if (role == "Host") {
+        defines += [ "REMOTE_DESKTOP_HOST" ]
+        sources += [ "app/mac/host_app.mm" ]
+        deps += [
+          ":session_icu",
+          "//base",
+          "//remote_desktop/host/mac:host_core",
+          "//remote_desktop/shared:upload",
+          "//remote_desktop/shared:runtime",
+        ]
+        deps += [ "//remote_desktop/host/mac:resources" ]
+      } else {
+        sources += [ "app/mac/viewer_app.mm" ]
+        deps += [
+          ":session_icu",
+          "//base",
+          "//remote_desktop/shared:runtime",
+          "//remote_desktop/viewer:viewer_core",
+        ]
+      }
+    }
+  } else {
+    executable(app_name) {
+      configs += [ ":product_version" ]
+      if (is_win && _embed_compressed_icu) {
+        configs -= [ "//build/config/compiler:thinlto_optimize_default" ]
+        configs += [ "//build/config/compiler:thinlto_optimize_max" ]
+      }
+      defines = [ "WRD_PROGRAM_NAME=\"$app_name\"" ]
+      if (is_linux) {
+        sources = [ "app/linux/main.cc" ]
+        deps = [
+          "//base:compiler_specific",
+          "//remote_desktop/app:shell",
+        ]
+        configs += [ ":gtk3" ]
+        if (role == "Host") {
+          defines += [ "REMOTE_DESKTOP_HOST" ]
+          sources += [
+            "app/linux/host_app.cc",
+            "app/linux/host_app.h",
+          ]
+          deps += [
+            ":session_icu",
+            "//base",
+            "//remote_desktop/host/linux:host_core",
+            "//remote_desktop/shared:gtk_conversation",
+            "//remote_desktop/shared:runtime",
+          ]
+        } else {
+          sources += [
+            "app/linux/viewer_app.cc",
+            "app/linux/viewer_app.h",
+          ]
+          deps += [
+            ":session_icu",
+            "//base",
+            "//remote_desktop/shared:runtime",
+            "//remote_desktop/viewer:viewer_core",
+          ]
+        }
+      } else {
+        sources = [
+          "app/win/app.cc",
+          "app/win/app.rc",
+          "app/win/version.rc",
+        ]
+        deps = [
+          ":session_icu",
+          "//base",
+          "//remote_desktop/app:shell",
+          "//remote_desktop/shared:runtime",
+          "//remoting/host/win:dpi_aware_exe_manifest",
+        ]
+        configs += [ "//build/config/win:windowed" ]
+        configs -= [ "//build/config/win:console" ]
+        libs = [
+          "comctl32.lib",
+          "user32.lib",
+          "gdi32.lib",
+        ]
+        if (role == "Host") {
+          defines += host_predefines + [
+                      "REMOTE_DESKTOP_HOST",
+                      "REMOTING_HOST_BINARY=BINARY_CORE",
+                    ]
+          if (wrd_windows_h264) {
+            defines += [ "WRD_WINDOWS_HARDWARE_ENCODING" ]
+            deps += [ "//remote_desktop/host/win/h264:accelerator" ]
+          }
+          sources += [ "app/win/host_launcher_view.cc", "app/win/host_launcher_view.h" ]
+          sources += get_target_outputs(":host_resources")
+          deps += [
+            ":host_resources",
+            "//remote_desktop/host:host_core",
+            # Cursor resources have no symbols for the linker to look up.
+            "//ui/resources:ui_unscaled_resources_grd",
+          ]
+        } else {
+          deps += [ "//remote_desktop/viewer:viewer_core" ]
+        }
+      }
+    }
+  }
+}
+
+if (is_win || is_linux) {
+  executable("wRDSignaling") {
+    configs += [ ":product_version" ]
+    defines = [ "WRD_PROGRAM_NAME=\"$target_name\"" ]
+    sources = [
+      "services/signaling/service_main.cc",
+      "services/signaling/service_platform.h",
+    ]
+    deps = [
+      "//base",
+      "//net",
+      "//remote_desktop/services/signaling",
+      "//remote_desktop/shared:runtime",
+    ]
+    if (is_win) {
+      sources += [
+        "app/win/version.rc",
+        "services/signaling/main_win.cc",
+      ]
+      libs = [ "crypt32.lib", "ws2_32.lib" ]
+    } else {
+      sources += [ "services/signaling/main_linux.cc" ]
+    }
+  }
+}
+
+group("remote_desktop") {
+  deps = [
+    ":wRDHost",
+    ":wRDViewer",
+  ]
+  if (is_win || is_linux) {
+    deps += [ ":wRDSignaling" ]
+  }
+}
+
+group("tests") {
+  testonly = true
+  deps = [
+    "//remote_desktop/tests:desktop_core_test",
+    "//remote_desktop/tests:host_launcher_test",
+    "//remote_desktop/tests:viewer_launcher_test",
+  ]
+  if (is_mac) {
+    deps += [
+      "//remote_desktop/tests:mac_host_clipboard_init_test",
+      "//remote_desktop/tests:mac_conversation_panel_test",
+      "//remote_desktop/tests:mac_host_clipboard_test",
+      "//remote_desktop/tests:mac_host_launcher_test",
+      "//remote_desktop/tests:mac_host_permissions_test",
+      "//remote_desktop/tests:mac_sharing_language_test",
+      "//remote_desktop/tests:mac_viewer_disconnect_test",
+      "//remote_desktop/tests:mac_viewer_paint_test",
+    ]
+  }
+  if (is_linux && wrd_linux_hardware_encoding) {
+    deps += [ "//remote_desktop/tests:linux_host_codec_test" ]
+  }
+  if (is_mac && wrd_mac_hardware_encoding) {
+    deps += [ "//remote_desktop/tests:mac_host_codec_test" ]
+  }
+  if (is_mac || is_win) {
+    deps += [ "//remote_desktop/tests:mac_host_video_test" ]
+  }
+  if (is_win || is_linux || is_mac) {
+    deps += [
+      "//remote_desktop/tests:session_icu_test",
+      "//remote_desktop/tests:upload_peer_test",
+      "//remote_desktop/tests:viewer_display_test",
+    ]
+  }
+  if (is_win || is_linux) {
+    deps += [ "//remote_desktop/tests:viewer_display_menu_test" ]
+  }
+  if (is_win && wrd_windows_h264) {
+    deps += [ "//remote_desktop/tests:windows_h264_test" ]
+  }
+  if (is_win) {
+    deps += [
+      "//remote_desktop/tests:viewer_paint_test",
+      "//remote_desktop/tests:win_clipboard_test",
+      "//remote_desktop/tests:win_upload_test",
+      "//remote_desktop/tests:win_host_timeout_fixture",
+      "//remote_desktop/tests:win_viewer_launcher_fixture",
+    ]
+  } else if (is_linux) {
+    deps += [
+      "//remote_desktop/tests:gtk_upload_dialog_test",
+      "//remote_desktop/tests:gtk_sharing_language_test",
+      "//remote_desktop/tests:turn_socket_probe",
+      "//remote_desktop/tests:gtk_viewer_input_test",
+      "//remote_desktop/tests:gtk_viewer_launcher_fixture",
+      "//remote_desktop/tests:gtk_viewer_paint_test",
+    ]
+  }
+}

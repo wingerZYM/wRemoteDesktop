@@ -1,0 +1,4 @@
+declare_args() {
+  # Enable the Windows AV1 and H.264 encoders and the H.264 Viewer decoder.
+  wrd_windows_h264 = true
+}

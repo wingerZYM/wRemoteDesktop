@@ -1,0 +1,19 @@
+// Included in the Host resource module once, for every Windows UI language.
+#include "remote_desktop/host/win/sharing_resources.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+IDI_WRD_ASSIST ICON "remote_desktop/host/win/assist.ico"
+
+IDD_DISCONNECT DIALOGEX 0, 0, 240, 44
+STYLE DS_SETFONT | WS_POPUP
+EXSTYLE WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    ICON IDI_WRD_ASSIST, IDC_STATIC, 8, 5, 14, 14, SS_REALSIZECONTROL
+    LTEXT "", IDC_WRD_SHARING_HEADING, 27, 5, 185, 14, SS_CENTERIMAGE
+#ifdef IDC_TOGGLE_ALIGNMENT
+    PUSHBUTTON "", IDC_TOGGLE_ALIGNMENT, 8, 22, 16, 16, WS_TABSTOP
+#endif
+    LTEXT "对方可以查看屏幕并控制这台电脑。", IDC_DISCONNECT_SHARINGWITH, 8, 22, 150, 16, SS_CENTERIMAGE
+    DEFPUSHBUTTON "停止共享", IDC_DISCONNECT, 166, 10, 64, 24
+END

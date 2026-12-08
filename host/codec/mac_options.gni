@@ -1,0 +1,4 @@
+declare_args() {
+  # Enable the Mac Host VideoToolbox negotiation and same-codec software fallback.
+  wrd_mac_hardware_encoding = true
+}

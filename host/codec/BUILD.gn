@@ -1,0 +1,59 @@
+assert(is_mac || is_win || is_linux)
+
+source_set("platform_api") {
+  sources = [ "encoder.h" ]
+  public_deps = [ "//remoting/codec:encoder" ]
+}
+
+action("prepare") {
+  script = "prepare_factory.py"
+  inputs = [
+    "//remoting/protocol/webrtc_video_encoder_factory.cc",
+    "//remoting/protocol/webrtc_video_encoder_wrapper.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/factory.cc",
+    "$target_gen_dir/wrapper.cc",
+  ]
+  args = rebase_path(inputs + [ target_gen_dir ], root_build_dir)
+}
+
+source_set("encoders") {
+  sources = [
+    "$target_gen_dir/factory.cc",
+    "$target_gen_dir/wrapper.cc",
+    "encoder.cc",
+  ]
+  public_deps = [ ":platform_api" ]
+  defines = [ "USE_H264_ENCODER" ]
+  deps = [
+    ":prepare",
+    "//base",
+    "//remote_desktop/shared:runtime",
+    "//remoting/base",
+    "//remoting/codec:encoder",
+    "//remoting/protocol",
+    "//third_party/libaom",
+    "//third_party/libvpx",
+    "//third_party/libyuv",
+    "//third_party/openh264:encoder",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  if (is_mac) {
+    sources += [ "../mac/vt_encoder.mm" ]
+    deps += [
+      "//media",
+      "//third_party/dav1d",
+    ]
+    frameworks = [
+      "CoreMedia.framework",
+      "CoreVideo.framework",
+      "Foundation.framework",
+      "VideoToolbox.framework",
+    ]
+  } else if (is_linux) {
+    deps += [ "//remote_desktop/host/linux/vaapi" ]
+  } else {
+    deps += [ "//remote_desktop/host/win/h264:accelerator" ]
+  }
+}

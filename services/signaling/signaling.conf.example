@@ -1,0 +1,9 @@
+# Private wRDSignaling settings. Pass --config=/etc/wrd/signaling.conf.
+LOG_FILE=/var/log/wrd-signaling/signaling.log
+# Development values. Use info for production and size room and worker limits together.
+LOG_LEVEL=debug
+MAX_ROOMS=6
+MAX_WORKERS=32
+OPENS_PER_MINUTE=60
+CLAIM_MISSES_PER_MINUTE=120
+# When TURN is configured, set TURN_SECRET to the shared coturn secret here.
