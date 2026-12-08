@@ -43,3 +43,7 @@ The following guides are in Simplified Chinese.
 - [Self-hosted signaling and TURN](docs/signaling-public-plan.md) covers Host credentials, HTTPS and TURN/TLS on port 443, log rotation, and upgrade checks.
 - [Public endpoint monitoring](docs/public-monitoring.md) covers certificates, protocol probes, relay traffic, and capacity alerts.
 - [Release roadmap](docs/release-roadmap.md) covers Chromium baselines, interoperability, unattended access, and planned Electron integration.
+
+## License
+
+The original wRD code is copyright © 2026 wingerZYM and is available under the [BSD 3-Clause License](LICENSE). Chromium, WebRTC, and other third-party components retain their respective licenses and copyright notices.

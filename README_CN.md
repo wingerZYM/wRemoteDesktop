@@ -41,3 +41,7 @@ python3 remote_desktop/tools/build.py --platform linux-x64
 - [自建信令与 TURN](docs/signaling-public-plan.md) · 建房凭据、HTTPS 和 TURN/TLS 共用 443、日志轮转及升级验收。
 - [公网监控](docs/public-monitoring.md) · 证书、协议探活、真实中继收发与容量告警。
 - [发布路线](docs/release-roadmap.md) · Chromium 基线、跨版本互通、无人值守与 Electron 集成计划。
+
+## 许可证
+
+wRD 原创代码的版权归 wingerZYM 所有（2026 年），采用 [BSD-3-Clause 许可证](LICENSE)。Chromium、WebRTC 及其他第三方组件保留各自的许可证和版权声明。
