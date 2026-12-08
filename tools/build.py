@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 import zipfile
 
+from binary_notices import NOTICE_FILES, write_notices
+
 
 PLATFORMS = ("win-x64", "linux-x64", "mac-arm64", "mac-x64")
 HOST_TOOLS = {"Windows": "win", "Linux": "linux64", "Darwin": "mac"}
@@ -77,6 +79,7 @@ def compile_clients(src, output, target, options):
                     *filters, "--args=" + " ".join(args)], cwd=src, env=env, check=True)
     limit = ["-j", str(options.jobs)] if options.jobs else []
     subprocess.run([ninja, "-C", output, *limit, *ROLES], cwd=src, env=env, check=True)
+    return gn, ninja
 
 
 def sign_bundle(app, arch, version):
@@ -113,12 +116,17 @@ def sign_bundle(app, arch, version):
         raise ValueError(f"Missing resource seal in {app}")
 
 
-def stage(src, build, dest, target, version):
+def stage(src, build, dest, target, version, gn, ninja):
     dest.mkdir()
+    write_notices(src, build, dest, gn, ninja, ROLES)
     if target.startswith("mac-"):
         for name in ROLES:
             app = dest / (name + ".app")
             shutil.copytree(build / app.name, app, symlinks=True)
+            resources = app / "Contents/Resources"
+            resources.mkdir(exist_ok=True)
+            for notice in NOTICE_FILES:
+                shutil.copyfile(dest / notice, resources / notice)
             sign_bundle(app, target.split("-")[1], version)
     elif target == "win-x64":
         for name in ROLES:
@@ -197,8 +205,8 @@ def main():
         for target in targets:
             output = (build_root / target).resolve()
             print(f"Building {target} in {output}", flush=True)
-            compile_clients(src, output, target, options)
-            stage(src, output, workspace / target, target, version)
+            gn, ninja = compile_clients(src, output, target, options)
+            stage(src, output, workspace / target, target, version, gn, ninja)
 
         # Every requested bundle must sign successfully before creating any archive.
         packages = []

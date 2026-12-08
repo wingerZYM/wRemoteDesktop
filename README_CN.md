@@ -45,3 +45,5 @@ python3 remote_desktop/tools/build.py --platform linux-x64
 ## 许可证
 
 wRD 原创代码的版权归 wingerZYM 所有（2026 年），采用 [BSD-3-Clause 许可证](LICENSE)。Chromium、WebRTC 及其他第三方组件保留各自的许可证和版权声明。
+
+发布包附有本项目许可证及第三方许可正文，macOS 的每个应用内也有一份。159 的 Host 内置自行编译的 OpenH264，公开分发前需单独确认适用的 AVC 专利许可。详见[二进制分发说明](docs/binary-distribution.md)。

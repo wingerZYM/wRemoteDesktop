@@ -47,3 +47,5 @@ The following guides are in Simplified Chinese.
 ## License
 
 The original wRD code is copyright © 2026 wingerZYM and is available under the [BSD 3-Clause License](LICENSE). Chromium, WebRTC, and other third-party components retain their respective licenses and copyright notices.
+
+Binary packages include the original project license and third-party notices. See [binary redistribution](docs/binary-distribution.md) for their locations, the self-built OpenH264 encoder and release obligations.
