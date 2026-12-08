@@ -1,0 +1,11 @@
+# Load once with nft -f. Match this host's TURN service user and transport ports.
+table inet wrd_turn_meter {
+    counter peer { }
+    counter client { }
+    chain egress {
+        type filter hook output priority filter; policy accept;
+        meta skuid "turnserver" udp sport 49160-49223 counter name peer
+        meta skuid "turnserver" udp sport 3478 counter name client
+        meta skuid "turnserver" tcp sport { 3478, 5349 } counter name client
+    }
+}

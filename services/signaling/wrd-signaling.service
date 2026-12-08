@@ -1,0 +1,26 @@
+[Unit]
+Description=wRD public signaling
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=wrd-signaling
+Group=wrd-signaling
+StateDirectory=wrd-signaling
+StateDirectoryMode=0700
+LogsDirectory=wrd-signaling
+LogsDirectoryMode=0750
+UMask=0077
+ExecStart=/usr/local/lib/wrd/wRDSignaling --config=/etc/wrd/signaling.conf \
+    --http-loopback --listen-port=45875 --trusted-proxy-ip=127.0.0.1 \
+    --state-dir=/var/lib/wrd-signaling --advertise-host=wrd.alundra.uk --advertise-port=443 \
+    --turn-urls=stun:wrd.alundra.uk:3478,turn:wrd.alundra.uk:3478?transport=udp,turn:wrd.alundra.uk:3478?transport=tcp,turns:wrd.alundra.uk:443?transport=tcp
+Restart=on-failure
+RestartSec=3
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

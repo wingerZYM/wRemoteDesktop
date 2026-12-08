@@ -1,0 +1,12 @@
+[Unit]
+Description=Remote Desktop signaling server
+
+[Service]
+ExecStart=%h/.local/lib/remote-desktop-signaling/wRDSignaling --state-dir=%h/.local/state/remote-desktop-signaling
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,49 @@
+# Include in nginx's http context; HAProxy owns public TCP 443.
+# Empty keys exclude established room traffic from the admission budgets.
+map $uri $wrd_admission_ip {
+    default "";
+    ~^/assist/(open-lease|claim|probe)$ $binary_remote_addr;
+}
+map $wrd_admission_ip $wrd_admission_site {
+    "" "";
+    default $server_name;
+}
+limit_req_zone  $wrd_admission_ip   zone=wrd_ip:1m     rate=4r/s;
+limit_req_zone  $wrd_admission_site zone=wrd_site:1m   rate=30r/s;
+limit_conn_zone $wrd_admission_site zone=wrd_intake:1m;
+
+server {
+    listen 127.0.0.1:8443 ssl proxy_protocol;
+    server_name wrd.alundra.uk;
+    set_real_ip_from 127.0.0.1;
+    real_ip_header proxy_protocol;
+    ssl_certificate     /etc/wrd/tls/current/fullchain.pem;
+    ssl_certificate_key /etc/wrd/tls/current/privkey.pem;
+
+    location = / {
+        default_type text/plain;
+        return 200 "wRD remote assistance\n";
+    }
+
+    # RDS2 HTTP endpoints. Legacy /assist/open is direct TLS only.
+    location ~ ^/(assist/(open-lease|probe|claim|renew|end|publish|ice-policy)|v1/(registration:signingaia|remotesupport:(getManagedChromeOsHost|registersupporthost)|networktraversal:geticeconfig|messages:(receive|batchAckMessages)|message:send))$ {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=wrd_ip burst=12 nodelay;
+        limit_req zone=wrd_site burst=24 nodelay;
+        limit_conn wrd_intake 8;
+        limit_req_status 429;
+        limit_conn_status 429;
+
+        proxy_pass http://127.0.0.1:45875;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+        proxy_read_timeout 65s;
+        client_max_body_size 512k;
+    }
+    location / { return 404; }
+}

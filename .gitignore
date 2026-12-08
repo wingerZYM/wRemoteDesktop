@@ -1,0 +1,21 @@
+# Local planning and validation records
+/AGENTS.md
+/out/
+/.tmp/
+/CROSS_PLATFORM.md
+/RESULTS.md
+
+# Python test and code-generation caches
+__pycache__/
+*.pyc
+
+# Per-deployment signaling state
+signaling.identity
+signaling.lock
+.wrd-host-grant
+host.grant
+signaling.conf
+
+# LAN-only macOS test updaters
+/tools/update-mac.sh
+/tools/update-mac-x64.sh

@@ -1,0 +1,25 @@
+assert(is_mac)
+
+source_set("decoder") {
+  sources = [
+    "decoder.cc",
+    "decoder.h",
+    "vt_session.h",
+    "vt_session.mm",
+  ]
+  deps = [
+    "//base",
+    "//remote_desktop/shared:runtime",
+    "//third_party/dav1d",
+    "//third_party/libgav1:libgav1_parser",
+    "//third_party/libyuv",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  frameworks = [
+    "CoreFoundation.framework",
+    "CoreMedia.framework",
+    "CoreVideo.framework",
+    "Foundation.framework",
+    "VideoToolbox.framework",
+  ]
+}

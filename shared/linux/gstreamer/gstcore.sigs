@@ -1,0 +1,16 @@
+gboolean gst_init_check(int* argc, char*** argv, GError** err);
+GstElementFactory* gst_element_factory_find(const gchar* name);
+const gchar* gst_plugin_feature_get_plugin_name(GstPluginFeature* feature);
+GstElement* gst_parse_launch(const gchar* desc, GError** error);
+GstElement* gst_bin_get_by_name(GstBin* bin, const gchar* name);
+GstStateChangeReturn gst_element_set_state(GstElement* element, GstState state);
+gboolean gst_element_send_event(GstElement* element, GstEvent* event);
+GstBuffer* gst_buffer_new_wrapped(gpointer data, gsize size);
+gsize gst_buffer_get_size(GstBuffer* buffer);
+gsize gst_buffer_extract(GstBuffer* buffer, gsize offset, gpointer dest, gsize size);
+void gst_mini_object_unref(GstMiniObject* obj);
+GstBuffer* gst_sample_get_buffer(GstSample* sample);
+GstCaps* gst_sample_get_caps(GstSample* sample);
+GstBuffer* gst_buffer_new_wrapped_full(GstMemoryFlags flags, gpointer data, gsize maxsize, gsize offset, gsize size, gpointer user_data, GDestroyNotify notify);
+GstBus* gst_element_get_bus(GstElement* element);
+GstMessage* gst_bus_pop_filtered(GstBus* bus, GstMessageType types);

@@ -1,0 +1,23 @@
+assert(is_win || is_linux)
+
+source_set("signaling") {
+  sources = [
+    "admission.cc",
+    "admission.h",
+    "listener_socket.cc",
+    "listener_socket.h",
+    "signaling.cc",
+    "signaling.h",
+  ]
+  deps = [
+    "//base",
+    "//crypto",
+    "//net",
+    "//remote_desktop/shared:runtime",
+    "//remoting/base:protobuf_http_client_messages_proto",
+    "//remoting/proto/ftl/v1:ftl_messages",
+    "//remoting/proto/remoting/v1:network_traversal_proto",
+    "//remoting/proto/remoting/v1:remote_support_host_messages",
+    "//third_party/boringssl",
+  ]
+}

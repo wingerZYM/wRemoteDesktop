@@ -1,0 +1,10 @@
+[Unit]
+Description=Check a real IPv6 TURN allocation twice an hour
+
+[Timer]
+OnCalendar=*-*-* *:15,45:00
+Unit=wrd-turn-relay@6.service
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

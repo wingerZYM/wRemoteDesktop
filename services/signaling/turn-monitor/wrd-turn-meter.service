@@ -1,0 +1,12 @@
+[Unit]
+Description=Install passive TURN egress counters
+After=nftables.service netfilter-persistent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec '/usr/sbin/nft list table inet wrd_turn_meter >/dev/null 2>&1 || exec /usr/sbin/nft -f /etc/wrd/turn-egress.nft'
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

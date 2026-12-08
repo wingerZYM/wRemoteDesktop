@@ -1,0 +1,31 @@
+assert(is_win)
+
+action("prepare") {
+  script = "prepare_encoder.py"
+  inputs = [ "//remoting/codec/webrtc_video_encoder_gpu.cc" ]
+  outputs = [ "$target_gen_dir/gpu.cc" ]
+  args = rebase_path(inputs + [ target_gen_dir ], root_build_dir)
+}
+
+source_set("accelerator") {
+  sources = [
+    "$target_gen_dir/gpu.cc",
+    "gpu_encoder.h",
+    "gpu_factory.cc",
+    "rate_control.h",
+  ]
+  deps = [
+    ":prepare",
+    "//base",
+    "//gpu/config",
+    "//media",
+    "//media/mojo/services",
+    "//remote_desktop/host/codec:platform_api",
+    "//remote_desktop/shared:runtime",
+    "//remoting/base",
+    "//remoting/codec:encoder",
+    "//third_party/libyuv",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  configs += [ "//skia:skia_config" ]
+}

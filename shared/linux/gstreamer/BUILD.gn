@@ -1,0 +1,34 @@
+import("//build/config/linux/pkg_config.gni")
+import("//remote_desktop/host/codec/linux_options.gni")
+import("//tools/generate_stubs/rules.gni")
+
+config("gst_sdk") {
+  cflags_cc = [
+    "-isystem",
+    wrd_gstreamer_include_dir,
+  ]
+}
+
+generate_stubs("gst_stubs") {
+  sigs = [
+    "gstcore.sigs",
+    "gstvideo.sigs",
+    "gstapp.sigs",
+  ]
+  output_name = "gst_stubs"
+  extra_header = "gst_includes.fragment"
+  configs = [
+    ":gst_sdk",
+    ":glib",
+  ]
+}
+
+pkg_config("glib") {
+  packages = [ "gobject-2.0" ]
+}
+
+source_set("runtime") {
+  sources = [ "runtime.cc", "runtime.h" ]
+  public_deps = [ ":gst_stubs" ]
+  public_configs = [ ":gst_sdk", ":glib" ]
+}

@@ -1,0 +1,130 @@
+import("//remote_desktop/host/codec/mac_options.gni")
+
+assert(is_mac)
+
+# Native remoting controls also use the localized strings in this bundle.
+bundle_data("resources") {
+  sources = [ "$root_gen_dir/remoting/resources/zh-CN.pak" ]
+  outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+  public_deps = [ ":sharing_icon", "//remoting/resources:strings" ]
+}
+
+# Upstream's continue-sharing alert uses this resource name as well.
+bundle_data("sharing_icon") {
+  sources = [ "../assets/assist.png" ]
+  outputs = [ "{{bundle_resources_dir}}/chromoting128.png" ]
+}
+
+action("prepare_continue_prompt") {
+  script = "../prepare_continue.py"
+  inputs = [ "//remoting/host/continue_window_mac.mm" ]
+  outputs = [ "$target_gen_dir/continue_prompt.mm" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_sharing_indicator") {
+  script = "../prepare_sharing.py"
+  inputs = [
+    "//remoting/host/disconnect_window_mac.mm",
+    "//remoting/host/disconnect_window_mac.h",
+  ]
+  outputs = [ "$target_gen_dir/sharing_indicator.mm" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_lifetime") {
+  script = "../prepare_host.py"
+  inputs = [
+    "//remoting/host/it2me_desktop_environment.cc",
+    "//remoting/signaling/ftl_signal_strategy.cc",
+    "//remoting/host/it2me/it2me_host.cc",
+    "//remoting/host/client_session.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/host_desktop_environment.cc",
+    "$target_gen_dir/host_ftl_signal_strategy.cc",
+    "$target_gen_dir/support_host.cc",
+    "$target_gen_dir/support_peer.cc",
+  ]
+  args = [ "--mac" ] + rebase_path(inputs + outputs, root_build_dir)
+}
+
+source_set("session_files") {
+  sources = [ "../session_files.cc", "../session_files.h" ]
+  deps = [
+    "//base",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared:upload",
+  ]
+}
+
+source_set("host_core") {
+  configs += [ "//remoting/build/config:version" ]
+  sources = [
+    "../consent_dialog.cc",
+    "../consent_dialog.h",
+    "../sharing_indicator.h",
+    "../consent_sender.cc",
+    "../consent_sender.h",
+    "../host.cc",
+    "../host.h",
+    "../host_context.cc",
+    "../host_context.h",
+    "../host_platform.h",
+    "sharing_ui.h",
+    "sharing_ui.mm",
+    "host_platform.h",
+    "host_platform.mm",
+    "//remoting/host/it2me/it2me_confirmation_dialog_proxy.cc",
+    "//remoting/host/it2me/it2me_native_messaging_host.cc",
+    "//remoting/host/it2me/reconnect_params.cc",
+  ]
+  sources += get_target_outputs(":prepare_lifetime")
+  sources += get_target_outputs(":prepare_continue_prompt")
+  sources += get_target_outputs(":prepare_sharing_indicator")
+  frameworks = [
+    "AppKit.framework",
+    "ApplicationServices.framework",
+    "Security.framework",
+  ]
+  deps = [
+    "//remote_desktop/app/l10n",
+    ":prepare_lifetime",
+    ":prepare_continue_prompt",
+    ":prepare_sharing_indicator",
+    ":session_files",
+    "//base",
+    "//components/policy:policy_code_generate",
+    "//components/webrtc:thread_wrapper",
+    "//extensions/browser/api/messaging:native_messaging",
+    "//google_apis",
+    "//mojo/core/embedder",
+    "//net",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared:upload",
+    "//remote_desktop/shared:session_transport",
+    "//remote_desktop/shared:signaling_url_loader",
+    "//remoting/base",
+    "//remoting/base:authorization",
+    "//remoting/base:errors",
+    "//remoting/base:logging",
+    "//remoting/base:session_policies",
+    "//remoting/host:common",
+    "//remoting/host:settings",
+    "//remoting/host/file_transfer",
+    "//remoting/host/it2me:constants",
+    "//remoting/host/it2me:helpers",
+    "//remoting/host/native_messaging",
+    "//remoting/proto",
+    "//remoting/proto/ftl/v1:ftl_messages",
+    "//remoting/protocol",
+    "//remoting/signaling",
+    "//services/network:network_service",
+    "//services/network/public/cpp",
+    "//third_party/webrtc_overrides:webrtc_component",
+    "//ui/base",
+  ]
+  if (wrd_mac_hardware_encoding) {
+    deps += [ "//remote_desktop/host/codec:encoders" ]
+  }
+}

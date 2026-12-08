@@ -1,0 +1,20 @@
+/var/log/wrd-signaling/signaling.log {
+    daily
+    dateext
+    dateformat -%Y-%m-%d
+    dateyesterday
+    # Current day plus the preceding thirteen days.
+    rotate 13
+    maxage 13
+    compress
+    delaycompress
+    missingok
+    ifempty
+    create 0600 wrd-signaling wrd-signaling
+    su wrd-signaling wrd-signaling
+    postrotate
+        if /usr/bin/systemctl is-active --quiet wrd-signaling.service; then
+            /usr/bin/systemctl kill --kill-whom=main --signal=HUP wrd-signaling.service
+        fi
+    endscript
+}

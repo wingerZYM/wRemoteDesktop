@@ -1,0 +1,22 @@
+[Unit]
+Description=Check wRD signaling room, worker and rejection snapshots
+After=wrd-signaling.service
+
+[Service]
+Type=oneshot
+User=wrd-signaling
+Group=wrd-signaling
+StateDirectory=wrd-signaling-capacity
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -B /usr/local/lib/wrd/signaling_capacity.py
+SuccessExitStatus=3
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/wrd -/var/lib/wrd-signaling
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX

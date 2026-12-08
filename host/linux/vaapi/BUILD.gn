@@ -1,0 +1,11 @@
+source_set("vaapi") {
+  sources = [ "encoder.cc" ]
+  deps = [
+    "//remote_desktop/shared/linux/gstreamer:runtime",
+    "//base",
+    "//remote_desktop/host/codec:platform_api",
+    "//remote_desktop/shared:runtime",
+    "//third_party/libyuv",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=wRD public signaling and TURN probe
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=wrd-public-probe
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/wrd/public-probe.env
+ExecStart=/usr/bin/python3 -B /usr/local/lib/wrd/probe_public.py --state /var/lib/wrd-public-probe/state.json --json
+# An unhealthy sample is recorded and debounced by the monitor.
+SuccessExitStatus=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

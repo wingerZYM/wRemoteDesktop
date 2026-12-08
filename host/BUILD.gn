@@ -1,0 +1,136 @@
+assert(is_win, "The native Host session backend is wired on Windows.")
+
+action("prepare_continue_prompt") {
+  script = "prepare_continue.py"
+  inputs = [ "//remoting/host/continue_window_win.cc" ]
+  outputs = [ "$target_gen_dir/continue_prompt.cc" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_sharing_indicator") {
+  script = "prepare_sharing.py"
+  inputs = [ "//remoting/host/disconnect_window_win.cc" ]
+  outputs = [ "$target_gen_dir/sharing_indicator.cc" ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_host") {
+  script = "prepare_host.py"
+  inputs = [
+    "//remoting/host/remote_input_filter.cc",
+    "//remoting/host/it2me/it2me_host.cc",
+    "//remoting/host/client_session.cc",
+    "//remoting/host/input_injector_win.cc",
+    "//remoting/host/it2me_desktop_environment.cc",
+    "//remoting/signaling/ftl_signal_strategy.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/host_remote_input_filter.cc",
+    "$target_gen_dir/support_host.cc",
+    "$target_gen_dir/support_peer.cc",
+    "$target_gen_dir/host_input_injector.cc",
+    "$target_gen_dir/host_desktop_environment.cc",
+    "$target_gen_dir/host_ftl_signal_strategy.cc",
+  ]
+  args = rebase_path(inputs + outputs, root_build_dir)
+}
+
+source_set("session_files") {
+  sources = [
+    "session_files.cc",
+    "session_files.h",
+    "win/host_window.cc",
+    "win/host_window.h",
+    "host.h",
+  ]
+  deps = [
+    "//base",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared:upload",
+  ]
+}
+
+import("//remote_desktop/host/win/h264/options.gni")
+
+source_set("host_core") {
+  configs += [ "//remoting/build/config:version" ]
+  sources = [
+    "$target_gen_dir/sharing_indicator.cc",
+    "$target_gen_dir/continue_prompt.cc",
+    "$target_gen_dir/support_host.cc",
+    "$target_gen_dir/support_peer.cc",
+    "$target_gen_dir/host_ftl_signal_strategy.cc",
+    "$target_gen_dir/host_desktop_environment.cc",
+    "//remoting/host/it2me/it2me_confirmation_dialog.h",
+    "//remoting/host/it2me/it2me_confirmation_dialog_proxy.cc",
+    "//remoting/host/it2me/it2me_confirmation_dialog_proxy.h",
+    "//remoting/host/it2me/it2me_confirmation_dialog_win.cc",
+    "//remoting/host/it2me/it2me_host.h",
+    "//remoting/host/it2me/it2me_native_messaging_host.cc",
+    "//remoting/host/it2me/it2me_native_messaging_host.h",
+    "//remoting/host/it2me/reconnect_params.cc",
+    "//remoting/host/it2me/reconnect_params.h",
+    "win/host_dialog.cc",
+    "$target_gen_dir/host_input_injector.cc",
+    "win/input_origin.h",
+    "$target_gen_dir/host_remote_input_filter.cc",
+    "text_clipboard.cc",
+    "text_clipboard.h",
+    "consent_dialog.cc",
+    "consent_dialog.h",
+    "consent_sender.cc",
+    "consent_sender.h",
+    "host.cc",
+    "host.h",
+    "host_context.cc",
+    "host_context.h",
+    "host_platform.h",
+    "win/host_dialog.h",
+    "win/host_platform.cc",
+  ]
+  deps = [
+    "//remote_desktop/app/l10n",
+    ":prepare_host",
+    ":prepare_continue_prompt",
+    ":prepare_sharing_indicator",
+    "//remote_desktop/viewer:text_clipboard",
+    "//remoting/host:clipboard",
+    ":session_files",
+    "//base",
+    "//base:i18n",
+    "//mojo/core/embedder",
+    "//net",
+    "//remote_desktop/shared:runtime",
+    "//remote_desktop/shared:session_transport",
+    "//remote_desktop/shared:signaling_url_loader",
+    "//remoting/base",
+    "//remoting/host:common",
+    "//remoting/host:settings",
+    "//remoting/host/file_transfer",
+    "//remote_desktop/shared:upload",
+    "//components/policy:policy_code_generate",
+    "//components/webrtc:thread_wrapper",
+    "//extensions/browser/api/messaging:native_messaging",
+    "//google_apis",
+    "//remoting/base:authorization",
+    "//remoting/base:errors",
+    "//remoting/base:logging",
+    "//remoting/base:session_policies",
+    "//remoting/host/win:elevated_native_messaging_host",
+    "//remoting/host/it2me:constants",
+    "//remoting/host/it2me:helpers",
+    "//remoting/host/native_messaging",
+    "//remoting/proto/ftl/v1:ftl_messages",
+    "//remoting/resources",
+    "//remoting/signaling",
+    "//remoting/host/win",
+    "//remoting/proto",
+    "//remoting/protocol",
+    "//services/network:network_service",
+    "//services/network/public/cpp",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  if (is_win && wrd_windows_h264) {
+    deps += [ "//remote_desktop/host/codec:encoders" ]
+  }
+}

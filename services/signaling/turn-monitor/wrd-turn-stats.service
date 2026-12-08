@@ -1,0 +1,18 @@
+[Unit]
+Description=Sample local TURN allocations and egress bandwidth
+After=coturn.service wrd-turn-meter.service
+Wants=wrd-turn-meter.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/wrd/turn-stats.env
+LoadCredential=cli-password:/etc/wrd/turn-cli-password
+StateDirectory=wrd-turn-stats
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /usr/local/lib/wrd/turn_stats.py --quota ${TURN_QUOTA} --warn-egress-mbps ${WARN_EGRESS_MBPS} --directory /var/lib/wrd-turn-stats
+SuccessExitStatus=3
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

@@ -1,0 +1,45 @@
+# Public IPv4 deployment, coturn 4.6.1. Replace both documentation addresses.
+# 192.0.2.10 = local relay NIC, 203.0.113.10 = NAT's public IPv4.
+# HAProxy forwards TURN/TLS to loopback. Only the auxiliary endpoint opens
+# a listener on the relay NIC (UDP/TCP 3478, with normal STUN Binding).
+listening-ip=127.0.0.1
+listening-port=3478
+tls-listening-port=5349
+aux-server=192.0.2.10:3478
+relay-ip=192.0.2.10
+external-ip=203.0.113.10/192.0.2.10
+min-port=49160
+max-port=49223
+
+realm=wrd.alundra.uk
+fingerprint
+use-auth-secret
+# Set static-auth-secret to the signaling service's private TURN_SECRET.
+# Readable only by root and the coturn service account.
+cert=/etc/wrd/tls/current/fullchain.pem
+pkey=/etc/wrd/tls/current/privkey.pem
+no-tlsv1
+no-tlsv1_1
+no-dtls
+no-cli
+no-tcp-relay
+
+# Limits are per TURN username, total allocations, and bytes/s per allocation.
+user-quota=6
+total-quota=48
+max-bps=2000000
+
+# IPv4 listeners and IPv4 relay only. Keep allow-loopback-peers disabled.
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=224.0.0.0-255.255.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff

@@ -1,0 +1,2 @@
+GstFlowReturn gst_app_src_push_buffer(GstAppSrc* src, GstBuffer* buffer);
+GstSample* gst_app_sink_try_pull_sample(GstAppSink* sink, GstClockTime timeout);

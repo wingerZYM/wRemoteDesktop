@@ -1,0 +1,19 @@
+[Unit]
+Description=Exchange a small packet through the IPv%i public TURN/TLS relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/etc/wrd/turn-relay-%i.env
+LoadCredential=private-key:/etc/wrd/turn-probe-private.pem
+StateDirectory=wrd-turn-relay-%i
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /usr/local/lib/wrd/probe_turn_relay.py --peer-ip ${PEER_IP} --private-key %d/private-key --state /var/lib/wrd-turn-relay-%i/state.json
+TimeoutStartSec=60
+SuccessExitStatus=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
