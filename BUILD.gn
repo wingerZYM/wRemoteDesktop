@@ -310,7 +310,10 @@ group("tests") {
     ]
   }
   if (is_win || is_linux) {
-    deps += [ "//remote_desktop/tests:viewer_display_menu_test" ]
+    deps += [
+      "//remote_desktop/tests:viewer_display_menu_test",
+      "//remote_desktop/tests:signaling_quota_test",
+    ]
   }
   if (is_win && wrd_windows_h264) {
     deps += [ "//remote_desktop/tests:windows_h264_test" ]

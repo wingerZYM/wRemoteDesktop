@@ -4,7 +4,7 @@
 
 ## 实机会话
 
-1. 用测试服务为 Host 签发短期建房凭据。用 Viewer 连接，先在 Host 按回车验证默认取消，确认 Viewer 显示拒绝。换新码后在 Host 本机允许共享，核对首帧和滚动时的连续画面。
+1. 使用启用访客模式的测试服务，或为 Host 签发短期建房凭据。用 Viewer 连接，先在 Host 按回车验证默认取消，确认 Viewer 显示拒绝。换新码后在 Host 本机允许共享，核对首帧和滚动时的连续画面。
 2. 在远程桌面检查移动、单击、右键、拖动、滚动和快捷键。切换到本机窗口后，远端不应有仍按住的键。分别在聊天窗口和画布输入同一按键，只有画布输入会转发到远端。
 3. 双方各发送一条中文消息和一份文件，由接收者选定保存路径，对比发送及落盘文件的 SHA-256。分别检查拒绝和取消。Host 的文件确认及提权操作须由本机用户完成。
 4. 在 Viewer 复制文本 A，再在 Host 依次复制 B 和 A，核对 Viewer 最后粘贴的内容和收发次数。使用独立的测试桌面，剪贴板用例会替换当前内容。
@@ -12,7 +12,7 @@
 
 | 场景 | 运行位置与入口 |
 | --- | --- |
-| 一次性码、凭据、容量、协议 | Linux 运行 [信令回归](../tests/verify_linux_signaling.py)、[建房和容量回归](../tests/verify_host_admission.py)。在 Windows 可用 [TURN 会话验收](../tests/verify_turn_session.py)配合测试 coturn 和另一台 Viewer 验证实际中继。 |
+| 一次性码、凭据、容量、协议 | Linux 运行 [信令回归](../tests/verify_linux_signaling.py)、[建房和容量回归](../tests/verify_host_admission.py)、[访客准入回归](../tests/verify_guest_admission.py)。在 Windows 可用 [TURN 会话验收](../tests/verify_turn_session.py)配合测试 coturn 和另一台 Viewer 验证实际中继。 |
 | Windows 原生会话 | Windows 运行 [Host 启动器](../tests/verify_windows_host_launcher.py)、[Viewer 取消与重连](../tests/verify_windows_viewer_disconnect.py)、[双向沟通](../tests/verify_conversation.py)。 |
 | Linux X11 / Wayland | 从 Windows 运行 [Linux Host 首帧和输入](../tests/verify_linux_host.py)、[双向沟通及文件确认](../tests/verify_linux_host_conversation.py) 或 [剪贴板回归](../tests/verify_wayland_host_clipboard.py)。反过来用 Linux Viewer 连 Windows Host 时可运行[手势及文件回归](../tests/verify_linux_gestures.py)。 |
 | macOS | Windows 端运行 [Mac Viewer 首帧](../tests/verify_mac_first_frame.py) 或 [Mac Host 会话](../tests/verify_mac_host.py)。使用 SSH 时显式传入 `--mac` 和自己的测试主机；共享授权、输入法及文件选择需在前台图形桌面验收。 |

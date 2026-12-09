@@ -15,18 +15,21 @@ struct AdmissionPolicy {
   AdmissionPolicy(AdmissionPolicy&&);
   AdmissionPolicy& operator=(AdmissionPolicy&&);
   ~AdmissionPolicy();
-  // Empty only when the operator explicitly enables anonymous registration.
+  // Guest access is opt-in. Supplied credentials must still validate.
   base::FilePath grants;
+  bool allow_guests = false;
   std::string trusted_proxy;
   unsigned max_rooms = 6;
   unsigned max_workers = 32;
   unsigned opens_per_minute = 60;
   unsigned misses_per_minute = 120;
+  unsigned guest_opens_per_minute = 10;
+  unsigned max_guest_rooms_per_source = 2;
 
   bool Authorizes(std::string_view authorization) const;
 };
 
-// Accessed under the room mutex. The two operations have independent quotas.
+// Accessed under the room mutex. Each operation has its own quota.
 class SourceQuota {
  public:
   SourceQuota();

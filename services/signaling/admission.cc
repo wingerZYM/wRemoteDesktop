@@ -15,8 +15,10 @@ SourceQuota::SourceQuota() = default;
 SourceQuota::~SourceQuota() = default;
 
 bool AdmissionPolicy::Authorizes(std::string_view authorization) const {
+  if (authorization.empty())
+    return allow_guests;
   if (grants.empty())
-    return authorization.empty();
+    return false;
   if (!authorization.starts_with("Bearer "))
     return false;
   const auto token = authorization.substr(7);

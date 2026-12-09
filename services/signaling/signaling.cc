@@ -53,6 +53,7 @@ struct Room {
   Peer host{kHost, Token(32), {}, {}, false, {}};
   Peer viewer{kViewer, Token(16), {}, {}, false, {}};
   std::string turn_id = Token(12);  // Log correlation only, never a bearer token.
+  std::string guest_source;  // Canonical socket/proxy IP; empty for a granted Host.
   api::HostInfo info;
   base::TimeTicks expires;
   base::TimeTicks lease_until;  // Null for legacy direct-TLS registrations.
@@ -194,7 +195,7 @@ struct SignalingServer::State {
   TurnConfig turn;
   std::vector<std::shared_ptr<Room>> rooms;
   AdmissionPolicy admission;
-  SourceQuota opens, claim_misses;
+  SourceQuota opens, claim_misses, guest_opens;
   size_t checking_grants = 0;
   struct Totals {
     uint64_t opened = 0;
@@ -266,12 +267,18 @@ struct SignalingServer::State {
   Reply Open(const Request& req, const std::string& source, bool explicit_lease) {
     if (!req.data.empty())
       return Error(400);
+    const bool guest = admission.allow_guests && req.authorization.empty();
     {
       std::lock_guard guard(mutex);
       auto now = base::TimeTicks::Now();
       if (opens.Exhausted(source, admission.opens_per_minute, now))
         return Error(429);
       opens.Charge(source, now);
+      if (guest) {
+        if (guest_opens.Exhausted(source, admission.guest_opens_per_minute, now))
+          return Error(429);
+        guest_opens.Charge(source, now);
+      }
       ExpireRooms(now);
       if (ReservedRoomWorkers() + checking_grants + 1 + kShortRequestWorkers > admission.max_workers)
         return Error(503);
@@ -286,6 +293,13 @@ struct SignalingServer::State {
       return Error(403);
     auto now = base::TimeTicks::Now();
     ExpireRooms(now);
+    // Check and reserve under the same lock so concurrent requests cannot
+    // exceed this quota. The global budget also counts draining streams.
+    if (guest && std::ranges::count_if(rooms, [&](const auto& room) {
+          return !room->revoked && room->guest_source == source;
+        }) >= admission.max_guest_rooms_per_source) {
+      return Error(429);
+    }
     // Budget two receive streams per room and the socket held by a legacy
     // registration. Leave at least two workers available for short requests.
     const size_t slots = explicit_lease ? 2 : 3;
@@ -293,6 +307,8 @@ struct SignalingServer::State {
         ReservedRoomWorkers() + checking_grants + slots + kShortRequestWorkers > admission.max_workers)
       return Error(503);
     auto room = std::make_shared<Room>();
+    if (guest)
+      room->guest_source = source;
     room->expires = now + base::Seconds(kSupportCodeLifetimeSeconds);
     if (explicit_lease)
       room->lease_until = now + base::Seconds(kHostLeaseSeconds);

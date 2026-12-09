@@ -113,7 +113,8 @@ class ServiceConfig {
     }
     constexpr std::string_view keys[] = {
         "LOG_FILE", "LOG_LEVEL", "MAX_ROOMS", "MAX_WORKERS",
-        "OPENS_PER_MINUTE", "CLAIM_MISSES_PER_MINUTE", "TURN_SECRET"};
+        "OPENS_PER_MINUTE", "CLAIM_MISSES_PER_MINUTE", "TURN_SECRET",
+        "ALLOW_GUEST_HOSTS", "GUEST_OPENS_PER_MINUTE", "MAX_GUEST_ROOMS_PER_SOURCE"};
     for (auto line : base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
                                             base::SPLIT_WANT_NONEMPTY)) {
       if (line.starts_with('#'))
@@ -292,6 +293,18 @@ int Run(const ServiceConfig& config) {
     }
   }
   AdmissionPolicy admission;
+  if (cmd->HasSwitch("guest-hosts") && cmd->HasSwitch("allow-anonymous-hosts")) {
+    LOG(ERROR) << "Choose --guest-hosts or legacy --allow-anonymous-hosts, not both.";
+    return 1;
+  }
+  const auto guests = cmd->HasSwitch("guest-hosts")
+                          ? cmd->GetSwitchValueASCII("guest-hosts")
+                          : config.Get("ALLOW_GUEST_HOSTS").value_or("false");
+  if (guests != "true" && guests != "false") {
+    LOG(ERROR) << "ALLOW_GUEST_HOSTS / --guest-hosts must be true or false.";
+    return 1;
+  }
+  admission.allow_guests = guests == "true" || cmd->HasSwitch("allow-anonymous-hosts");
   if (cmd->HasSwitch("allow-anonymous-hosts") && cmd->HasSwitch("host-grants-dir")) {
     LOG(ERROR) << "Choose either anonymous hosts or a host grants directory.";
     return 1;
@@ -322,7 +335,9 @@ int Run(const ServiceConfig& config) {
   if (!limit("max-rooms", "MAX_ROOMS", admission.max_rooms, 65535) ||
       !limit("max-workers", "MAX_WORKERS", admission.max_workers, 4096) || admission.max_workers < 5 ||
       !limit("opens-per-minute", "OPENS_PER_MINUTE", admission.opens_per_minute, 1000000) ||
-      !limit("claim-misses-per-minute", "CLAIM_MISSES_PER_MINUTE", admission.misses_per_minute, 1000000)) {
+      !limit("claim-misses-per-minute", "CLAIM_MISSES_PER_MINUTE", admission.misses_per_minute, 1000000) ||
+      !limit("guest-opens-per-minute", "GUEST_OPENS_PER_MINUTE", admission.guest_opens_per_minute, 1000000) ||
+      !limit("max-guest-rooms-per-source", "MAX_GUEST_ROOMS_PER_SOURCE", admission.max_guest_rooms_per_source, 65535)) {
     LOG(ERROR) << "Invalid signaling capacity or rate limit.";
     return 1;
   }
@@ -363,7 +378,10 @@ int Run(const ServiceConfig& config) {
   VLOG(1) << "SIGNALING_LIMITS max_rooms=" << admission.max_rooms
           << " max_workers=" << admission.max_workers
           << " opens_per_minute=" << admission.opens_per_minute
-          << " claim_misses_per_minute=" << admission.misses_per_minute;
+          << " claim_misses_per_minute=" << admission.misses_per_minute
+          << " allow_guest_hosts=" << admission.allow_guests
+          << " guest_opens_per_minute=" << admission.guest_opens_per_minute
+          << " max_guest_rooms_per_source=" << admission.max_guest_rooms_per_source;
   auto server = SignalingServer::Start(id ? id->tls.get() : nullptr, net::IPEndPoint(*bind_ip, port),
                                        std::move(turn), std::move(admission));
   if (!server) {
