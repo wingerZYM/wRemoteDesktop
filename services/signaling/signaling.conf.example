@@ -6,4 +6,11 @@ MAX_ROOMS=6
 MAX_WORKERS=32
 OPENS_PER_MINUTE=60
 CLAIM_MISSES_PER_MINUTE=120
+# Opt in to attended assistance without installing a Host credential.
+# Supplied credentials are still validated; invalid ones do not become guests.
+ALLOW_GUEST_HOSTS=false
+GUEST_OPENS_PER_MINUTE=10
+MAX_GUEST_ROOMS_PER_SOURCE=2
+# Source means the real client IP (shared by users behind the same NAT).
+# Room renewal and ending a session do not consume guest admission quotas.
 # When TURN is configured, set TURN_SECRET to the shared coturn secret here.

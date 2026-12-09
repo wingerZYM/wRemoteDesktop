@@ -25,9 +25,29 @@ stun:assist.example.org:3478,turn:assist.example.org:3478?transport=udp,turn:ass
 
 两套 TLS 后端应在续期后使用同一张新证书。续期钩子校验域名及密钥匹配后切换证书，执行 `nginx -t` 并分别 reload Nginx 和 coturn，再用 `http/1.1` 和 `stun.turn` 核对两个入口出示的新证书。coturn 4.6.1 可使用[重载单元配置](../services/signaling/coturn-reload.conf.example)。
 
+## 免登录访客
+
+面向双方在场的个人远程协助，可在服务端 `signaling.conf` 中启用：
+
+```ini
+ALLOW_GUEST_HOSTS=true
+GUEST_OPENS_PER_MINUTE=10
+MAX_GUEST_ROOMS_PER_SOURCE=2
+```
+
+新用户直接打开 Host 获取协助码，不需要账号或 `.wrd-host-grant`。现有 138 和 Stable 客户端均支持无凭据请求，无需为此重新安装。Viewer 继续领取一次性码，共享确认和文件操作仍由 Host 本机用户决定。
+
+以上配置按真实来源 IP 限制每分钟访客建房尝试和同时存活的访客房间数，包含待领取的协助码。共用办公或家庭出口的用户共享这个额度，可按部署规模调整。全站 `MAX_ROOMS`、`MAX_WORKERS`、建房限流、Nginx 入口限制及 coturn 配额仍然生效。访客超额返回 429，全站满容量返回 503；已有房间的续租和结束不受访客准入额度影响。正常结束立即归还访客名额，异常退出后按现有 30 秒租约回收。
+
+自建默认仍为 `ALLOW_GUEST_HOSTS=false`。`--guest-hosts=true|false` 优先于配置；`--guest-opens-per-minute` 和 `--max-guest-rooms-per-source` 可覆盖相应额度。旧的 `--allow-anonymous-hosts` 保留为不接受凭据的匿名模式；不要与 `--guest-hosts` 同时指定。
+
+访客模式可与受管 Host 凭据并存。有效凭据不占访客专属额度，但仍受全局容量和来源建房限流约束。主动提供的无效、过期或已撤销凭据仍返回拒绝，不自动降为访客；旧客户端若留有失效凭据，仍需更新或移走该文件。访客不是账户身份，撤销某个凭据也不等同于封禁无凭据访客。要求严格准入的部署应关闭访客模式。
+
+修改准入配置需重启信令；先确认没有活动会话或待领取码。将 `ALLOW_GUEST_HOSTS` 改回 `false` 可恢复仅凭据准入。
+
 ## 给 Host 签发建房凭据
 
-凭据仅用于向匹配的服务建房。Viewer 领取一次性协助码后，仍需被协助方在 Host 本机确认。以能管理信令状态目录的服务账号运行授权工具，`--profile` 必须与 Host 实际使用的地址、端口及信任方式一致。以下命令从本仓库根目录执行，输出文件须是新文件。
+仅凭据模式需要本节操作，普通访客无需执行。凭据仅用于向匹配的服务建房。Viewer 领取一次性协助码后，仍需被协助方在 Host 本机确认。以能管理信令状态目录的服务账号运行授权工具，`--profile` 必须与 Host 实际使用的地址、端口及信任方式一致。以下命令从本仓库根目录执行，输出文件须是新文件。
 
 ```sh
 state=/var/lib/wrd-signaling

@@ -7,7 +7,7 @@ wRD lets two people share and control a desktop across Windows, macOS, and Linux
 ## Start a session
 
 1. Extract the client package for each computer. Open the appropriate `.exe` on Windows or `.app` on macOS. On Linux, run `./wRDHost` or `./wRDViewer` in a logged-in graphical session.
-2. Open the Host and send its **12-digit assistance code** to the person helping. The Host needs a registration credential issued by the service operator. By default it reads `.wrd-host-grant` from the current user's home directory. The Viewer only needs the assistance code. [Issue and install a Host credential (Chinese)](docs/signaling-public-plan.md#给-host-签发建房凭据)
+2. Open the Host and send its **12-digit assistance code** to the person helping. The default public service accepts guests: no account or credential file is needed. The Viewer only needs the assistance code. Self-hosted services may require an operator-issued credential. [Guest access and managed Hosts (Chinese)](docs/signaling-public-plan.md#免登录访客)
 3. Enter the code in the Viewer and choose **Connect**. On the Host, review the request and choose **Allow sharing**. A code can be claimed once and expires after five minutes if unused.
 4. Either person can open **Chat** in a separate window to exchange messages and files. The person at the Host can choose **Stop sharing** at any time. The Viewer can cancel a pending request, disconnect from an active session, and enter a new code in the same window.
 
