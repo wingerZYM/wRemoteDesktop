@@ -4,6 +4,7 @@
 
 #include "base/functional/bind.h"
 #include "remote_desktop/host/host.h"
+#include "remote_desktop/host/system_audio.h"
 #include "remote_desktop/host/session_files.h"
 #include "remote_desktop/shared/runtime.h"
 #include "remote_desktop/shared/win/conversation_panel.h"
@@ -32,6 +33,9 @@ bool PollHostWindow(base::SequencedTaskRunner* network,
     return false;
   if (command == kOpenChatCommand && online)
     panel.Toggle();
+  else if (command == kEnableAudioCommand || command == kDisableAudioCommand)
+    network->PostTask(FROM_HERE, base::BindOnce(&SetHostAudioEnabled,
+                                                command == kEnableAudioCommand));
   else if (command == kSendFileCommand)
     network->PostTask(FROM_HERE,
                       base::BindOnce(&HostSessionFiles::SendFromHostWindow));

@@ -1,12 +1,6 @@
 # Redistributing the desktop binaries
 
-Each archive produced by `tools/build.py` contains the following files. Keep them with the executables when redistributing the package. Each macOS app also carries its own copies in `Contents/Resources/`, covered by its bundle signature.
-
-| File | Contents |
-| --- | --- |
-| `LICENSE` | The BSD 3-Clause license for wRD's original code. |
-| `THIRD_PARTY_NOTICES.txt` | Chromium's license and the license texts, notices and patent grants identified for the target. Each section names the component and the file in the matching checkout. |
-| `RUST_LIBRARY_NOTICES.html` | The Rust toolchain's original attributions for the standard library and its dependencies. |
+Each client embeds the complete redistribution texts. Open **About → Open-source licenses and notices** to read them offline, search them, or export the original `LICENSE`, `THIRD_PARTY_NOTICES.txt` and `RUST_LIBRARY_NOTICES.html` in a ZIP. The package also keeps the project `LICENSE` at its top level. On macOS the notices are inside the signed executable. See the [menu guide](support-menu.md).
 
 The build queries GN for the transitive dependencies of both wRDHost and wRDViewer for each target, checks Ninja inputs for sources compiled outside their component directories, reads Chromium's component metadata and includes notices for embedded data and runtimes. A target's combined notice may also name build-time dependencies. It names more components than any one executable necessarily contains. The package contains the texts that were present when it was built and can be read offline.
 
@@ -26,5 +20,5 @@ To check the actual archives against the matching checkout, run from Chromium's 
 
 ```sh
 python3 remote_desktop/tests/verify_package_notices.py --src-root . \
-  remote_desktop/out/dist/wRD-*-159-*.zip remote_desktop/out/dist/wRD-*-159-*.tar.gz
+  --build-dir out/wrd-build/win-x64 remote_desktop/out/dist/wRD-*-159-win-x64.zip
 ```

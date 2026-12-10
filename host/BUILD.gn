@@ -41,11 +41,17 @@ source_set("session_files") {
   sources = [
     "session_files.cc",
     "session_files.h",
+    "win/wasapi_audio.cc",
+    "system_audio.cc",
+    "system_audio.h",
     "win/host_window.cc",
     "win/host_window.h",
     "host.h",
   ]
   deps = [
+    "//remoting/host:common",
+    "//remoting/proto",
+    "//remoting/protocol",
     "//base",
     "//remote_desktop/shared:runtime",
     "//remote_desktop/shared:upload",
@@ -94,6 +100,7 @@ source_set("host_core") {
     "//remote_desktop/viewer:text_clipboard",
     "//remoting/host:clipboard",
     "//remote_desktop/shared:prepare_transport",
+    "//remote_desktop/shared:desktop_field_trials",
   ]
   if (is_win && wrd_windows_h264) {
     deps += [ "//remote_desktop/host/codec:encoders" ]

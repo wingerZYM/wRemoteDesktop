@@ -3,6 +3,30 @@ import("//remote_desktop/host/codec/mac_options.gni")
 
 import("//remote_desktop/host/win/h264/options.gni")
 
+executable("diagnostics_test") {
+  testonly = true
+  sources = [ "diagnostics_test.cc" ]
+  deps = [ "//base", "//remote_desktop/shared:diagnostics", "//third_party/zlib/google:zip" ]
+}
+
+if (is_linux) {
+  executable("gtk_support_test") {
+    testonly = true
+    sources = [ "gtk_support_test.cc" ]
+    deps = [ "//base", "//remote_desktop/app/l10n", "//remote_desktop/app/support:notices" ]
+    configs += [ "//remote_desktop:gtk3" ]
+  }
+}
+
+if (is_mac) {
+  executable("mac_support_test") {
+    testonly = true
+    sources = [ "mac_support_test.mm" ]
+    deps = [ "//base", "//remote_desktop/app/l10n", "//remote_desktop/app/support:notices" ]
+    frameworks = [ "AppKit.framework" ]
+  }
+}
+
 if (is_mac || is_linux) {
   if (is_mac) {
     _sharing_ui_test = "mac_sharing_language_test"
@@ -432,6 +456,24 @@ if (is_linux) {
       "//remote_desktop/shared:runtime",
       "//remoting/protocol",
       "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+}
+
+if (is_mac || is_linux) {
+  executable("posix_audio_device_test") {
+    testonly = true
+    sources = [
+      "../host/posix/loopback_audio.cc",
+      "../host/system_audio.cc",
+      "../viewer/posix/audio_player.cc",
+      "posix_audio_device_test.cc",
+    ]
+    deps = [
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/shared:session_audio_manager",
+      "//remoting/proto",
+      "//remoting/protocol",
     ]
   }
 }

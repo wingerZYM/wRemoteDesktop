@@ -21,5 +21,6 @@ source_set("shell") {
   deps = [
     "//base",
     "//remote_desktop/shared:invitation",
+    "//remote_desktop/shared:diagnostics",
   ]
 }

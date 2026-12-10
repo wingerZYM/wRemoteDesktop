@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 #import <AppKit/AppKit.h>
 
 #import "remote_desktop/app/mac/launcher_window.h"
@@ -45,6 +46,8 @@ using loc::Tr;
   NSButton* _start;
   NSButton* _copy;
   NSButton* _chat;
+  NSTextField* _options;
+  NSButton* _audio;
   NSButton* _settings;
   NSTask* _session;
   NSTimer* _expiry;
@@ -52,6 +55,8 @@ using loc::Tr;
   BOOL _quitting;
 }
 - (void)render {
+  _audio.enabled = _launcher.can_change_audio();
+  _audio.state = _launcher.shares_audio() ? NSControlStateValueOn : NSControlStateValueOff;
   _start.title = @(Tr(_launcher.button_label()));
   _start.enabled = _launcher.button_enabled();
   NSString* code = base::SysUTF8ToNSString(remote_desktop::DisplaySupportCode(_launcher.code()));
@@ -65,13 +70,15 @@ using loc::Tr;
     _status.stringValue = @(Tr(_launcher.status() == Id::kCodeExpires
                                   ? Id::kHostWaitingCode : _launcher.status()));
   CGFloat width = remote_desktop::LauncherButtonWidth(_copy);
-  _copy.frame = NSMakeRect(466 - width, 98, width, 32);
+  _copy.frame = NSMakeRect(466 - width, 132, width, 32);
 }
 - (void)refreshLanguage {
   loc::InstallMacAppMenu(false);
   [_window refreshTitle];
   _copy.title = @(Tr(Id::kCopyCode));
   _heading.stringValue = @(Tr(Id::kHostIntro));
+  _options.stringValue = @(Tr(Id::kAssistanceOptions));
+  _audio.title = @(Tr(Id::kShareSystemAudio));
   _settings.title = @(Tr(Id::kCheckPermissions));
   [_permissionsMenu itemAtIndex:0].title = @(Tr(Id::kSharingPermissions));
   [_permissionsMenu itemAtIndex:1].title = _settings.title;
@@ -80,18 +87,24 @@ using loc::Tr;
 }
 - (void)open {
   _window = [[WRDLauncherWindow alloc] initForHost:YES];
+  [_window setContentSize:NSMakeSize(482, 208)];
   _window.delegate = self;
+  _options = [NSTextField labelWithString:@(Tr(Id::kAssistanceOptions))];
+  _options.frame = NSMakeRect(16, 85, 132, 19);
+  _audio = [NSButton checkboxWithTitle:@(Tr(Id::kShareSystemAudio))
+                                target:self action:@selector(changeAudio:)];
+  _audio.frame = NSMakeRect(154, 83, 310, 22);
   _heading = [NSTextField labelWithString:@(Tr(Id::kHostIntro))];
   _heading.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-  _heading.frame = NSMakeRect(16, 139, 260, 19);
+  _heading.frame = NSMakeRect(16, 173, 260, 19);
   _code = [NSTextField labelWithString:@""];
   _code.selectable = YES;
   _code.font = [NSFont monospacedDigitSystemFontOfSize:27 weight:NSFontWeightSemibold];
   _code.textColor = remote_desktop::LauncherAccent();
-  _code.frame = NSMakeRect(16, 97, 290, 36);
+  _code.frame = NSMakeRect(16, 131, 290, 36);
   _copy = remote_desktop::LauncherButton(@(Tr(Id::kCopyCode)), self, @selector(copyCode:), true);
   _start = remote_desktop::LauncherButton(@(Tr(Id::kGenerateCode)), self, @selector(toggle:), false);
-  _start.frame = NSMakeRect(274, 134, 192, 27);
+  _start.frame = NSMakeRect(274, 168, 192, 27);
   _start.alignment = NSTextAlignmentRight;
   _status = [NSTextField wrappingLabelWithString:@""];
   remote_desktop::StyleLauncherStatus(_status);
@@ -112,13 +125,25 @@ using loc::Tr;
   check.target = self;
   check.action = @selector(permissions:);
   [self refreshPermissionShortcut];
-  for (NSView* v in @[ _heading, _code, _copy, _status, _start, _settings, _permissionsMenu, _chat ])
+  for (NSView* v in @[ _heading, _code, _copy, _status, _start, _settings, _permissionsMenu, _chat, _options, _audio ])
     [_window.contentView addSubview:v];
   __weak WRDHostWindow* weakSelf = self;
   loc::WatchMacLanguage(_window.contentView, ^{ [weakSelf refreshLanguage]; });
   [_window center];
   [_window makeKeyAndOrderFront:nil];
   [self start];
+}
+- (void)changeAudio:(id)sender {
+  if (_session.running && _launcher.can_change_audio() &&
+      remote_desktop::IsLocalMacAction(NSApp.currentEvent)) {
+    const char command = _launcher.shares_audio() ? remote_desktop::kDisableAudioCommand
+                                                  : remote_desktop::kEnableAudioCommand;
+    if ([_input.fileHandleForWriting writeData:[NSData dataWithBytes:&command length:1] error:nil])
+      _launcher.RequestAudioChange();
+    else
+      _launcher.ReportAudioFailure();
+  }
+  [self render];
 }
 - (void)openChat:(id)sender {
   if (!_chat.enabled || !_session.running || _launcher.stopping() ||
@@ -311,6 +336,7 @@ using loc::Tr;
 
 namespace remote_desktop {
 int RunMacHost(int argc, char** argv) {
+  diagnostics::SetRole(true);
   base::AtExitManager exit;
   base::CommandLine::Init(argc, argv);
   const auto* args = base::CommandLine::ForCurrentProcess();

@@ -1,3 +1,5 @@
+#include "remote_desktop/shared/win/resource_ids.h"
+
 #define IDD_APP 2100
 #define IDC_INVITATION 2101
 #define IDC_PRIMARY 2102
@@ -11,7 +13,8 @@
 #define IDC_INTRO 2110
 #define IDR_APP_MENU 2111
 #define IDC_OPTIONS 2112
-#define IDI_LAUNCHER 2113
+#define IDI_LAUNCHER IDI_WRD_APP
+#define IDC_SHARE_AUDIO 2113
 #define IDC_SETTINGS 2114
 #define IDC_MINIMIZE 2115
 #define IDC_CLOSE_HOST 2116

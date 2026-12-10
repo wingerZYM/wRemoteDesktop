@@ -19,5 +19,8 @@ message ChatPacket {
   oneof payload {
     string text = 2;
     uint64 delivered = 3;
+    // Optional, bounded, allowlisted performance report. It has no chat id and
+    // does not participate in message acknowledgements or unread counts.
+    string diagnostics = 4;
   }
 }

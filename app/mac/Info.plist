@@ -6,6 +6,7 @@
   <key>CFBundleIdentifier</key><string>local.remote-desktop.${EXECUTABLE_NAME}</string>
   <key>CFBundleName</key><string>${EXECUTABLE_NAME}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>assist.icns</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>${WRD_PRODUCT_VERSION}</string>
   <key>CFBundleVersion</key><string>${WRD_PRODUCT_VERSION}</string>

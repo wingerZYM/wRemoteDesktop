@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/viewer/viewer_window.h"
 
 #import <AppKit/AppKit.h>
@@ -53,6 +54,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
   std::set<uint32_t> _keys;
   std::set<MouseEvent::MouseButton> _buttons;
   std::unique_ptr<webrtc::SharedDesktopFrame> _frame;
+  uint64_t _frameSerial, _submittedSerial;
   NSImage* _image;
   CAMetalLayer* _metalLayer;
   WRDMetalScaler* _scaler;
@@ -179,6 +181,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
     _resolution.stringValue = [NSString stringWithFormat:@"%d × %d",
         frame->size().width(), frame->size().height()];
   }
+  ++_frameSerial;
   _frame = webrtc::SharedDesktopFrame::Wrap(std::move(frame));
   _image = nil;
   _videoDirty = true;
@@ -240,6 +243,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
     return NO;
   }
   [_inFlight presentDrawable:drawable];
+  _submittedSerial = _frameSerial;
   [_inFlight commit];
   _metalLayer.hidden = NO;
   _displayed = true;
@@ -249,7 +253,8 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
   if (_inFlight.status == MTLCommandBufferStatusError) {
     NSLog(@"Metal draw failed: %@", _inFlight.error);
     [self disableMetal];
-  } else if (_inFlight.status == MTLCommandBufferStatusCompleted) {
+  } else if (_inFlight && _inFlight.status == MTLCommandBufferStatusCompleted) {
+    remote_desktop::diagnostics::PaintedFrame("Metal", _submittedSerial);
     _inFlight = nil;
   }
   if (!_videoDirty || !_frame || !self.window) {
@@ -299,6 +304,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
     remote_desktop::DrawViewerImage(
         _image, NSMakeRect(rect.x, rect.y, rect.width, rect.height),
         self.window.backingScaleFactor);
+    remote_desktop::diagnostics::PaintedFrame("AppKit", _frameSerial);
     _displayed = true;
   }
 }
@@ -590,6 +596,7 @@ class Window final : public ViewerWindow {
                  base::OnceClosure done) override {
     if (frame && frame->data() && !frame->size().is_empty() &&
         frame->stride() / 4 >= frame->size().width()) {
+      diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
       const auto size = frame->size();
       if (canvas_) {
         [canvas_ setDecodedFrame:std::move(frame)];

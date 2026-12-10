@@ -3,6 +3,13 @@ import("//remote_desktop/host/codec/mac_options.gni")
 
 import("//third_party/protobuf/proto_library.gni")
 
+source_set("diagnostics") {
+  sources = [ "diagnostics.cc", "diagnostics.h" ]
+  configs += [ "//remote_desktop:product_version" ]
+  public_deps = [ "//base" ]
+  deps = [ "//third_party/zlib/google:zip" ]
+}
+
 if (is_win || is_linux || is_mac) {
   proto_library("upload_proto") {
     sources = [ "upload.proto" ]
@@ -115,10 +122,16 @@ if (is_win || is_linux || is_mac) {
     }
   }
 
+  source_set("desktop_field_trials") {
+    sources = [ "desktop_field_trials.cc", "desktop_field_trials.h" ]
+    deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+  }
+
   source_set("session_transport") {
     sources = get_target_outputs(":prepare_transport")
     deps = [
       ":prepare_transport",
+      ":desktop_field_trials",
       ":runtime",
       "//base",
       "//components/webrtc:net_address_utils",
@@ -168,7 +181,7 @@ if (is_win || is_linux || is_mac) {
       "tls.cc",
       "tls.h",
     ]
-    public_deps = [ ":invitation" ]
+    public_deps = [ ":invitation", ":diagnostics" ]
     deps = [
       ":prepare_turn_tls",
       "//base",
@@ -181,6 +194,7 @@ if (is_win || is_linux || is_mac) {
     if (is_win) {
       libs = [ "ws2_32.lib" ]
       sources += [
+        "win/resource_ids.h",
         "win/resolve_certificate.cc",
         "win/session_pipe.cc",
         "win/socket.cc",
@@ -192,5 +206,12 @@ if (is_win || is_linux || is_mac) {
         "linux/session_io.cc",
       ]
     }
+  }
+}
+
+if (is_mac || is_linux) {
+  source_set("session_audio_manager") {
+    sources = [ "posix/audio_manager.cc", "posix/audio_manager.h" ]
+    public_deps = [ "//media", "//base" ]
   }
 }

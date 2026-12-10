@@ -21,6 +21,8 @@ FORWARDED = {
 # Nested source trees without a README.chromium in 159. Use the terms named
 # by their source headers (the LLVM copy uses Apache-2.0 WITH LLVM-exception).
 NESTED = {
+    "third_party/skia/modules/skcms": ("skcms", "third_party/skia/LICENSE"),
+    "third_party/angle/src/common/base": ("Chromium base helpers in ANGLE", "LICENSE"),
     "third_party/perfetto/protos/third_party/android":
         ("Android Open Source Project tracing protos", "third_party/perfetto/LICENSE"),
     "third_party/perfetto/protos/third_party/chromium":
@@ -109,7 +111,7 @@ def component_metadata(licenses, src, directory):
     else:
         records = [(str(p), m) for name in sorted(licenses.METADATA_FILE_NAMES)
                    for p in (src / directory).glob(name)
-                   for m in licenses.ParseMetadataFile(str(p), licenses.OPTIONAL_FIELDS)]
+                   for m in licenses.ParseMetadataFile(str(p), getattr(licenses, "OPTIONAL_FIELDS", []))]
     if not records:
         raise ValueError(f"Missing license metadata for {directory}")
     for origin, record in records:
@@ -120,8 +122,11 @@ def component_metadata(licenses, src, directory):
         if record["Shipped"] == licenses.NO:
             continue
         for name in declared:
-            if not licenses._ResolvePath(key, name, str(src)):
+            resolve = getattr(licenses, "_ResolvePath", None) or licenses.AbsolutePath
+            if not resolve(key, name, str(src)):
                 raise ValueError(f"{directory}: missing declared license {name}")
+        record["License File"] = [str(Path(p).relative_to(src)) if Path(p).is_absolute() else p
+                                  for p in record["License File"]]
         yield record
 
 
@@ -195,3 +200,8 @@ def write_notices(src, build, dest, gn, ninja, roles):
         if not (src / source).stat().st_size:
             raise ValueError(f"Empty license file: {source}")
         shutil.copyfile(src / source, dest / name)
+    return ({src / p for paths in sections.values() for p in paths} |
+            {p for d in seen for name in licenses.METADATA_FILE_NAMES
+             for p in (src / d).glob(name)} |
+            {src / "remote_desktop/LICENSE", src / "chrome/VERSION",
+             src / "third_party/rust-toolchain/share/doc/rustc/COPYRIGHT-library.html"})

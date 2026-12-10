@@ -21,16 +21,16 @@ int main() {
     for (bool viewer : {false, true}) {
       InstallMacAppMenu(viewer);
       NSMenu* main = NSApp.mainMenu;
-      CHECK_EQ(main.numberOfItems, viewer ? 2 : 1);
+      CHECK_EQ(main.numberOfItems, viewer ? 4 : 3);
       NSMenu* application = [main itemAtIndex:0].submenu;
-      NSMenu* languages = [application itemAtIndex:0].submenu;
+      NSMenu* languages = [application itemAtIndex:1].submenu;
       CHECK([languages.title containsString:@"Language"]);
       CHECK_EQ(languages.numberOfItems, 3);
       NSMenuItem* extra = [main addItemWithTitle:@"System" action:nullptr keyEquivalent:@""];
       for (NSInteger index : {1, 0, 2}) {
         [languages performActionForItemAtIndex:index];
         InstallMacAppMenu(viewer);
-        CHECK(NSApp.mainMenu == main && [application itemAtIndex:0].submenu == languages);
+        CHECK(NSApp.mainMenu == main && [application itemAtIndex:1].submenu == languages);
         CHECK_EQ(static_cast<NSInteger>(Preference()), index);
         for (NSMenuItem* item in languages.itemArray) {
           CHECK_EQ(item.state, item.tag == index ? NSControlStateValueOn
@@ -52,7 +52,7 @@ int main() {
     WRDLayoutSharingBar(bar, stop, nil);
     CHECK([stop.title isEqual:@"Stop sharing"]);
     NSMenu* main = NSApp.mainMenu;
-    NSMenu* languages = [[main itemAtIndex:0].submenu itemAtIndex:0].submenu;
+    NSMenu* languages = [[main itemAtIndex:0].submenu itemAtIndex:1].submenu;
     [languages performActionForItemAtIndex:1];
     CHECK(NSApp.mainMenu == main);
     CHECK([stop.title isEqual:@"停止共享"]);

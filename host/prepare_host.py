@@ -8,6 +8,10 @@ def replace(text, old, new):
     return text.replace(old, new)
 
 def prepare_consent(source):
+    # Desktop debug builds also compile ChromeOS's enterprise test hooks.
+    # Keep the ChromeOS-only playback default scoped to that platform.
+    source = replace(source, "  } else {\n    // Audio remoting is disabled for non-enterprise ChromeOS connections.",
+                     "  } else if constexpr (BUILDFLAG(IS_CHROMEOS)) {\n    // Audio remoting is disabled for non-enterprise ChromeOS connections.")
     source = '#include "remote_desktop/host/consent_sender.h"\n' + source
     source = replace(source, "    confirmation_dialog_proxy_ = std::make_unique", """
     auto sender = std::make_unique<remote_desktop::ConsentSender>(
@@ -51,6 +55,19 @@ def prepare_peer(peer_src, peer_out):
                    '#include "remoting/host/peer_session_impl.h"\n'
                    '#include "remote_desktop/host/session_files.h"\n'
                    '#include "remoting/protocol/webrtc_transport.h"')
+    peer = ('#include "remote_desktop/host/system_audio.h"\n'
+            '#include "remote_desktop/shared/system_audio.h"\n' + peer)
+    peer = replace(peer, "std::unique_ptr<AudioCapturer> audio_capturer =",
+                   "std::unique_ptr<protocol::AudioSource> audio_capturer =")
+    peer = replace(peer, "desktop_environment_->CreateAudioCapturer()",
+                   "remote_desktop::CreateSwitchableSystemAudio()")
+    peer = replace(peer, "  host_capabilities_.append(protocol::kRtcLogTransferCapability);",
+                   '  host_capabilities_.append(remote_desktop::kSystemAudioCapability).append(" ");\n'
+                   '  host_capabilities_.append(protocol::kRtcLogTransferCapability);')
+    peer = replace(peer, "      IntersectCapabilities(*client_capabilities_, host_capabilities_);",
+                   "      IntersectCapabilities(*client_capabilities_, host_capabilities_);\n"
+                   "  remote_desktop::SetAudioViewerAvailable(\n"
+                   "      HasCapability(capabilities_, remote_desktop::kSystemAudioCapability));")
     peer = replace(peer, "host_capabilities_.append(protocol::kFileTransferCapability);",
                    """host_capabilities_.append(remote_desktop::kUploadCapability);
     host_capabilities_.append(" ").append(remote_desktop::kHostSendCapability);""")

@@ -17,7 +17,13 @@ wRD 让两位用户在 Windows、macOS 或 Linux 之间共享并操作桌面。�
 | macOS | 登录并解锁前台桌面。在 Host 的 **检查并授权…** 中打开系统设置，授予屏幕录制及辅助功能权限，按系统提示重新打开应用。 |
 | Linux | X11 需要支持 XTEST 的 Xorg。Wayland 需要 PipeWire 和支持 RemoteDesktop、ScreenCast 的桌面门户，确认共享后还需在系统选择器中选屏并允许控制。 |
 
-Windows 和 Linux 可在 **设置 → 语言 / Language** 切换简体中文和英语，macOS 使用应用菜单。默认跟随系统语言。
+共享声音默认关闭。连接支持音频的 Viewer 后，被协助方可在 Host 的 **协助选项** 中勾选 **共享此电脑的声音**。取消勾选会停止采集，再次勾选即可在当前会话恢复。macOS 采集需要 13 或更新版本。Linux 采集默认输出设备的监听源，需要 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。在 Wayland 上，选中该控件后按本机 **F12** 确认更改。
+
+v1.3.2 已在 Windows 和 GNOME Wayland Host 验证会话内声音开关，在 Windows、Linux 和 Intel macOS Viewer 验证播放。另已通过 Mac Host → Windows 159 Viewer 的会话内声音开启、关闭、再次开启实测，无需重连。本次 Mac Host 的 Chromium 基线及芯片架构未记录，Mac Host 按基线及 Apple Silicon 的覆盖仍待核实。[验收记录](docs/testing.md#macos-host-声音开关验收)
+
+Windows 和 Linux 可在 **菜单 → 语言 / Language** 切换简体中文和英语，macOS 使用应用菜单。默认跟随系统语言。
+
+v1.3.3 的菜单提供 **关于**、离线 **开源许可与第三方声明**、实时 **连接信息**，以及带内容预览的 **导出诊断信息**。诊断包保存在本机，由你决定是否分享。[菜单与诊断说明](docs/support-menu.md)
 
 ## 连接到哪个服务
 
@@ -46,4 +52,6 @@ python3 remote_desktop/tools/build.py --platform linux-x64
 
 wRD 原创代码的版权归 wingerZYM 所有（2026 年），采用 [BSD-3-Clause 许可证](LICENSE)。Chromium、WebRTC 及其他第三方组件保留各自的许可证和版权声明。
 
-发布包附有本项目许可证及第三方许可正文，macOS 的每个应用内也有一份。159 的 Host 内置自行编译的 OpenH264，公开分发前需单独确认适用的 AVC 专利许可。详见[二进制分发说明](docs/binary-distribution.md)。
+发布包保留本项目许可证，第三方许可正文内嵌在各平台的两个客户端中。159 的 Host 内置自行编译的 OpenH264，公开分发前需单独确认适用的 AVC 专利许可。详见[二进制分发说明](docs/binary-distribution.md)。
+
+客户端内嵌完整第三方声明，可在 **关于 → 开源许可与第三方声明** 离线阅读及导出。发布包同时保留本项目的 `LICENSE`。

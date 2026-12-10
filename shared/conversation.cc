@@ -7,8 +7,9 @@
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
-#include "base/time/time.h"
 #include "base/task/bind_post_task.h"
+#include "base/time/time.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/upload.pb.h"
 #include "remoting/base/compound_buffer.h"
 
@@ -52,8 +53,9 @@ Conversation::Entry& Conversation::Entry::operator=(Entry&&) noexcept = default;
 Conversation::Entry::~Entry() = default;
 
 std::string Conversation::Entry::Body() const {
-  if (kind != Kind::kFile)
+  if (kind != Kind::kFile) {
     return text;
+  }
   std::string label =
       text.empty()
           ? l10n::Tr(Id::kFile)
@@ -112,9 +114,11 @@ void Conversation::Append(Entry entry) {
   ++view_.revision;
 }
 Conversation::Entry* Conversation::Find(Kind kind, uint64_t id) {
-  for (auto it = view_.entries.rbegin(); it != view_.entries.rend(); ++it)
-    if (it->kind == kind && it->id == id)
+  for (auto it = view_.entries.rbegin(); it != view_.entries.rend(); ++it) {
+    if (it->kind == kind && it->id == id) {
       return &*it;
+    }
+  }
   return nullptr;
 }
 void Conversation::SetSender(
@@ -125,21 +129,24 @@ void Conversation::SetSender(
   if (sender_) {
     next_message_ = 0;
   } else {
-    for (auto& row : view_.entries)
+    for (auto& row : view_.entries) {
       if (row.kind == Kind::kOutgoing && row.status.id == Id::kSending) {
         row.status = Id::kUnconfirmed;
       }
+    }
   }
   ++view_.revision;
 }
 bool Conversation::Send(std::string text) {
-  if (!ValidText(text))
+  if (!ValidText(text)) {
     return false;
+  }
   base::RepeatingCallback<void(std::string)> sender;
   {
     base::AutoLock guard(lock_);
-    if (!sender_)
+    if (!sender_) {
       return false;
+    }
     Append({Kind::kOutgoing, ++next_message_, text, Id::kSending});
     sender = sender_;
   }
@@ -169,8 +176,9 @@ void Conversation::SetEditing(bool editing) {
     base::AutoLock guard(lock_);
     focus = focus_;
   }
-  if (focus)
+  if (focus) {
     focus.Run(editing);
+  }
 }
 uint64_t Conversation::StartFile(bool sender,
                                  std::string name,
@@ -183,8 +191,9 @@ uint64_t Conversation::StartFile(bool sender,
   cancel_ = std::move(cancel);
   view_.can_accept = !!accept_;
   view_.can_cancel = !!cancel_;
-  if (!sender)
+  if (!sender) {
     ++view_.notices;
+  }
   Append({Kind::kFile, view_.file_id, std::move(name),
           sender ? Id::kChoosingFile : Id::kAwaitingAcceptance, sender, size});
   return view_.file_id;
@@ -197,8 +206,9 @@ void Conversation::FileStatus(uint64_t id,
                         phase == FilePhase::kCanceled ||
                         phase == FilePhase::kFailed;
   base::AutoLock guard(lock_);
-  if (id != view_.file_id || !id)
+  if (id != view_.file_id || !id) {
     return;
+  }
   auto* row = Find(Kind::kFile, id);
   if (finished) {
     view_.file_id = 0;
@@ -216,8 +226,9 @@ void Conversation::FileStatus(uint64_t id,
 }
 void Conversation::FileName(uint64_t id, std::string name, uint64_t size) {
   base::AutoLock guard(lock_);
-  if (!id || id != view_.file_id)
+  if (!id || id != view_.file_id) {
     return;
+  }
   if (auto* row = Find(Kind::kFile, id)) {
     row->text = std::move(name);
     row->size = size;
@@ -229,16 +240,19 @@ void Conversation::FileAction(uint64_t id, bool accept) {
   base::RepeatingClosure action;
   {
     base::AutoLock guard(lock_);
-    if (!id || id != view_.file_id)
+    if (!id || id != view_.file_id) {
       return;
+    }
     action = accept ? accept_ : cancel_;
-    if (!action)
+    if (!action) {
       return;
+    }
     accept_.Reset();
     view_.can_accept = false;
     if (accept) {
-      if (auto* row = Find(Kind::kFile, id))
+      if (auto* row = Find(Kind::kFile, id)) {
         row->status = Id::kChoosingDestination;
+      }
     } else {
       cancel_.Reset();
       view_.can_cancel = false;
@@ -259,8 +273,9 @@ void ChatChannel::Close() {
 void ChatChannel::Attach(
     const std::string& name,
     std::unique_ptr<remoting::protocol::MessagePipe> pipe) {
-  if (pipe_ || !pipe || name != kChatCapability)
+  if (pipe_ || !pipe || name != kChatCapability) {
     return;
+  }
   pipe_ = std::move(pipe);
   pipe_->Start(this);
 }
@@ -268,8 +283,25 @@ void ChatChannel::OnMessagePipeOpen() {
   open_ = true;
   Conversation::Get().SetSender(base::BindPostTaskToCurrentDefault(
       base::BindRepeating(&ChatChannel::Send, weak_.GetWeakPtr())));
+  // Old peers ignore the unknown protobuf field. Send no periodic reports
+  // until a peer has answered with a valid versioned report of its own.
+  SendDiagnostics();
+  diagnostics_timer_.Start(FROM_HERE, base::Seconds(2),
+                           base::BindRepeating([](ChatChannel* self) {
+                             if (self->peer_diagnostics_) self->SendDiagnostics();
+                           }, base::Unretained(this)));
+}
+void ChatChannel::SendDiagnostics() {
+  if (!open_) {
+    return;
+  }
+  ChatPacket packet;
+  packet.set_diagnostics(diagnostics::PeerSnapshot());
+  pipe_->Send(&packet, {});
 }
 void ChatChannel::OnMessagePipeClosed() {
+  diagnostics_timer_.Stop();
+  peer_diagnostics_ = false;
   if (open_) {
     open_ = false;
     Conversation::Get().SetSender({});
@@ -277,8 +309,9 @@ void ChatChannel::OnMessagePipeClosed() {
   }
 }
 void ChatChannel::Send(std::string text) {
-  if (!open_)
+  if (!open_) {
     return;
+  }
   ChatPacket packet;
   packet.set_id(++sent_);
   packet.set_text(std::move(text));
@@ -286,15 +319,22 @@ void ChatChannel::Send(std::string text) {
 }
 void ChatChannel::OnMessageReceived(
     std::unique_ptr<remoting::CompoundBuffer> message) {
-  if (!open_ || message->total_bytes() > static_cast<int>(kMaxChatBytes + 32))
+  if (!open_ || message->total_bytes() > static_cast<int>(kMaxChatBytes + 32)) {
     return;
+  }
   ChatPacket packet;
   remoting::CompoundBufferInputStream stream(message.get());
-  if (!packet.ParseFromZeroCopyStream(&stream))
+  if (!packet.ParseFromZeroCopyStream(&stream)) {
     return;
+  }
+  if (packet.has_diagnostics() && !packet.has_id()) {
+    peer_diagnostics_ = diagnostics::ImportPeer(packet.diagnostics());
+    return;
+  }
   if (packet.has_delivered() && !packet.has_id()) {
-    if (packet.delivered() && packet.delivered() <= sent_)
+    if (packet.delivered() && packet.delivered() <= sent_) {
       Conversation::Get().Delivered(packet.delivered());
+    }
   } else if (packet.has_text() && packet.id() == received_ + 1 &&
              ValidText(packet.text())) {
     Conversation::Get().Incoming(++received_, packet.text());
@@ -328,16 +368,18 @@ class PanelDialog final : public UploadDialog {
     id_ = Conversation::Get().StartFile(
         sender_, name_, size_, sender_ ? base::RepeatingClosure() : choose,
         reject);
-    if (sender_)
+    if (sender_) {
       Choose();
+    }
   }
   void Offered(const std::string& name, uint64_t size) override {
     Conversation::Get().FileName(id_, name, size);
   }
   void Progress(uint64_t bytes, uint64_t size) override {
     int percent = size ? static_cast<int>(100.0 * bytes / size) : 100;
-    if (percent == last_percent_ && bytes != size)
+    if (percent == last_percent_ && bytes != size) {
       return;
+    }
     last_percent_ = percent;
     auto counts = std::to_string(percent) + "%  " + std::to_string(bytes) +
                   " / " + std::to_string(size);
@@ -346,34 +388,41 @@ class PanelDialog final : public UploadDialog {
         Conversation::FilePhase::kTransferring, percent);
   }
   void Result(std::string_view status) override {
-    if (!id_)
+    if (!id_) {
       return;
+    }
     Id text = Id::kTransferFailed;
-    if (status == "UPLOAD_SENT")
+    if (status == "UPLOAD_SENT") {
       text = Id::kPeerSaved;
-    if (status == "UPLOAD_SAVED")
+    }
+    if (status == "UPLOAD_SAVED") {
       text = Id::kSaved;
-    if (status == "UPLOAD_CANCELED")
+    }
+    if (status == "UPLOAD_CANCELED") {
       text = Id::kTransferCanceled;
-    if (status == "UPLOAD_DISCONNECTED")
+    }
+    if (status == "UPLOAD_DISCONNECTED") {
       text = Id::kTransferDisconnected;
+    }
     using Phase = Conversation::FilePhase;
     const auto phase = (status == "UPLOAD_SENT" || status == "UPLOAD_SAVED")
                            ? Phase::kSaved
-                           : status == "UPLOAD_CANCELED" ? Phase::kCanceled
-                                                         : Phase::kFailed;
+                       : status == "UPLOAD_CANCELED" ? Phase::kCanceled
+                                                     : Phase::kFailed;
     Conversation::Get().FileStatus(id_, text, phase);
     id_ = 0;
   }
 
  private:
   void Cancel() {
-    if (cancel_)
+    if (cancel_) {
       std::move(cancel_).Run();
+    }
   }
   void Choose() {
-    if (!picked_)
+    if (!picked_) {
       return;
+    }
     picker_ = factory_.Run();
     picker_->Show(sender_, name_, size_, std::move(picked_),
                   base::BindOnce(&PanelDialog::Cancel, weak_.GetWeakPtr()));

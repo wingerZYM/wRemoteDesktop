@@ -1,3 +1,4 @@
+#include "remote_desktop/app/support/ui.h"
 #import "remote_desktop/app/l10n/mac_language.h"
 
 #include "remote_desktop/app/l10n/language.h"
@@ -143,6 +144,7 @@ void InstallMacAppMenu(bool include_edit_menu) {
     auto* menu = (WRDMainMenu*)NSApp.mainMenu;
     if (menu.includesEditMenu == include_edit_menu) {
       [menu refreshTitles];
+      support::InstallMacMenus(menu);
       return;
     }
   }
@@ -181,6 +183,7 @@ void InstallMacAppMenu(bool include_edit_menu) {
               action:@selector(selectAll:)
                  key:@"a"];
   }
+  support::InstallMacMenus(menu);
   NSApp.mainMenu = menu;
 }
 

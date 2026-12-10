@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/viewer/viewer.h"
 
 #include "base/command_line.h"
@@ -20,6 +21,7 @@
 #include "services/network/transitional_url_loader_factory_owner.h"
 
 int remote_desktop::RunViewer(std::string invitation) {
+  diagnostics::Begin(false);
   invitation = NormalizeSupportCode(invitation);
   const bool by_code = IsSupportCode(invitation);
   auto parsed = by_code ? ReadServiceProfile() : Invitation::Parse(invitation);
@@ -69,6 +71,10 @@ int remote_desktop::RunViewer(std::string invitation) {
   if (!args->HasSwitch("first-frame"))
     clipboard = std::make_unique<SessionClipboard>(client);
   client.AddObserver(window.get());
+  base::RepeatingTimer diagnostics_timer;
+  diagnostics_timer.Start(FROM_HERE, base::Seconds(1), base::BindRepeating([] {
+    auto line = diagnostics::WireSnapshot(); if (!line.empty()) Status(line);
+  }));
   base::RepeatingTimer pump;
   pump.Start(FROM_HERE, base::Milliseconds(15),
              base::BindRepeating(
@@ -86,6 +92,8 @@ int remote_desktop::RunViewer(std::string invitation) {
   client.StartSession(parsed->code, {parsed->token, kViewer});
   loop.Run();
   pump.Stop();
+  diagnostics_timer.Stop();
+  Status(diagnostics::WireSnapshot());
   clipboard.reset();
   client.RemoveObserver(window.get());
   client.SetDisplayChangedCallback({});

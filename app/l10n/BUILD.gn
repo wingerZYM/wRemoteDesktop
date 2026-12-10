@@ -3,13 +3,18 @@ source_set("l10n") {
     "language.cc",
     "language.h",
     "messages.inc",
+    "../support/support.cc",
+    "../support/support.h",
+    "../support/ui.h",
   ]
   configs += [ "//remote_desktop:product_version" ]
-  deps = [ "//base" ]
+  public_deps = [ "//remote_desktop/shared:diagnostics" ]
+  deps = [ "//base", "//remote_desktop/app/support:notices" ]
   if (is_linux) {
     sources += [
       "gtk_language.cc",
       "gtk_language.h",
+      "../support/gtk_ui.cc",
     ]
     configs += [ "//remote_desktop:gtk3" ]
   }
@@ -17,10 +22,15 @@ source_set("l10n") {
     sources += [
       "mac_language.h",
       "mac_language.mm",
+      "../support/mac_ui.mm",
     ]
     frameworks = [
       "AppKit.framework",
       "CoreFoundation.framework",
     ]
+  }
+  if (is_win) {
+    sources += [ "../support/win_ui.cc" ]
+    libs = [ "comctl32.lib", "ole32.lib", "shell32.lib", "user32.lib", "gdi32.lib" ]
   }
 }

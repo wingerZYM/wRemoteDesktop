@@ -36,6 +36,10 @@ class HostLauncher {
   }
   std::string ChatLabel() const;
   bool requested() const { return requested_; }
+  bool can_change_audio() const { return connected_ && audio_ready_ && !audio_pending_ && !stopping(); }
+  bool shares_audio() const { return connected_ && audio_on_; }
+  void RequestAudioChange() { audio_pending_ = true; }
+  void ReportAudioFailure() { audio_pending_ = false; status_ = l10n::Id::kAudioFailed; }
   bool connected() const { return connected_; }
   bool stopping() const { return state_ == State::kStopping; }
   bool copy_enabled() const { return !code_.empty() && !stopping() && !requested_; }
@@ -54,6 +58,9 @@ class HostLauncher {
  private:
   enum class State { kIdle, kRunning, kStopping };
   const Platform platform_;
+  bool audio_ready_ = false;
+  bool audio_pending_ = false;
+  bool audio_on_ = false;
   bool has_run_ = false;
   bool requested_ = false;
   bool connected_ = false;

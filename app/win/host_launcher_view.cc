@@ -49,6 +49,11 @@ int HostLauncherView::Px(int dips) const {
 
 void HostLauncherView::Init(HWND window) {
   window_ = window;
+  // This small launcher has several child controls. Composite their paints so
+  // resizing the options area never exposes a half-updated layout. Do not use
+  // this style on the video window, which has its own accelerated renderer.
+  SetWindowLongPtrW(window, GWL_EXSTYLE,
+                    GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_COMPOSITED);
   // RC's CAPTION directive adds WS_CAPTION. Retain the system menu and
   // minimize behavior while letting the dialog paint its own header.
   SetWindowLongPtrW(window, GWL_STYLE,
@@ -79,7 +84,7 @@ void HostLauncherView::UpdateFonts(UINT dpi) {
   small_.reset(Font(Px(11), FW_NORMAL, L"Segoe UI"));
   digits_.reset(Font(Px(27), FW_SEMIBOLD, L"Consolas", Px(14)));
   for (int id :
-       {IDC_INTRO, IDC_INVITATION, IDC_STATUS, IDC_TOGETHER, IDC_ADMIN_NOTE}) {
+       {IDC_INTRO, IDC_INVITATION, IDC_STATUS, IDC_TOGETHER, IDC_SHARE_AUDIO, IDC_ADMIN_NOTE}) {
     HFONT font = id == IDC_INVITATION ? digits_.get()
                  : id == IDC_INTRO    ? label_.get()
                                       : body_.get();
@@ -89,13 +94,14 @@ void HostLauncherView::UpdateFonts(UINT dpi) {
 }
 
 void HostLauncherView::Layout(bool expanded, bool show_note) {
-  const int height = expanded ? (show_note ? 308 : 268) : 200;
+  const int height = expanded ? (show_note ? 336 : 296) : 200;
   SetWindowPos(window_, nullptr, 0, 0, Px(kWidth), Px(height),
-               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-  auto place = [&](int id, int x, int y, int w, int h) {
+               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+  auto place = [&](int id, int x, int y, int w, int h, bool visible = true) {
     SetWindowPos(GetDlgItem(window_, id), nullptr, Px(x), Px(y),
                  Px(x + w) - Px(x), Px(y + h) - Px(y),
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW |
+                     (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
   };
   place(IDC_SETTINGS, 380, 1, 45, 34);
   place(IDC_MINIMIZE, 425, 1, 25, 34);
@@ -109,27 +115,25 @@ void HostLauncherView::Layout(bool expanded, bool show_note) {
   place(IDC_STATUS, 30, 128, 435, 31);
   place(IDC_OPTIONS, 17, 165, 170, 29);
   place(IDC_SEND_FILE, 244, 165, 221, 29);
-  place(IDC_TOGETHER, 20, 197, 430, 26);
-  place(IDC_RESTART_ADMIN, 17, 225, 230, 28);
-  place(IDC_ADMIN_NOTE, 17, 258, 447, 44);
-  ShowWindow(GetDlgItem(window_, IDC_TOGETHER), expanded ? SW_SHOW : SW_HIDE);
-  ShowWindow(GetDlgItem(window_, IDC_RESTART_ADMIN),
-             expanded ? SW_SHOW : SW_HIDE);
-  ShowWindow(GetDlgItem(window_, IDC_ADMIN_NOTE),
-             expanded && show_note ? SW_SHOW : SW_HIDE);
+  place(IDC_TOGETHER, 20, 197, 430, 26, expanded);
+  place(IDC_SHARE_AUDIO, 20, 225, 430, 26, expanded);
+  place(IDC_RESTART_ADMIN, 17, 253, 230, 28, expanded);
+  place(IDC_ADMIN_NOTE, 17, 286, 447, 44, expanded && show_note);
   SendDlgItemMessageW(window_, IDC_INVITATION, EM_SETMARGINS,
                       EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
   auto region =
       CreateRoundRectRgn(0, 0, Px(kWidth) + 1, Px(height) + 1, Px(14), Px(14));
-  if (region && !SetWindowRgn(window_, region, TRUE)) {
+  if (region && !SetWindowRgn(window_, region, FALSE)) {
     DeleteObject(region);
   }
+  // Resize, move and show/hide controls without intermediate paints. Present
+  // the complete layout together, including the newly exposed options area.
   RedrawWindow(window_, nullptr, nullptr,
-               RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+               RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 void HostLauncherView::RefreshLabels() {
-  SetDlgItemTextW(window_, IDC_SETTINGS, Wide(Id::kSettings));
+  SetDlgItemTextW(window_, IDC_SETTINGS, Wide(Id::kAppMenu));
   SetDlgItemTextW(window_, IDC_MINIMIZE, Wide(Id::kMinimizeWindow));
   SetDlgItemTextW(window_, IDC_CLOSE_HOST, Wide(Id::kCloseWindow));
   TOOLINFOW tip{sizeof(tip)};
@@ -197,13 +201,13 @@ void HostLauncherView::Paint(HDC dc) {
 
 HBRUSH HostLauncherView::ControlColor(HDC dc, HWND child) const {
   const int id = GetDlgCtrlID(child);
-  const bool footer = id == IDC_TOGETHER || id == IDC_ADMIN_NOTE;
+  const bool footer = id == IDC_TOGETHER || id == IDC_SHARE_AUDIO || id == IDC_ADMIN_NOTE;
   const bool contrast = HighContrast();
   const auto bg = contrast ? GetSysColor(COLOR_WINDOW)
                   : footer ? kTint
                            : kPaper;
   const auto fg = id == IDC_INVITATION ? kTeal
-                  : id == IDC_TOGETHER ? kInk
+                  : (id == IDC_TOGETHER || id == IDC_SHARE_AUDIO) ? kInk
                                        : kMuted;
   SetTextColor(dc, !IsWindowEnabled(child) ? GetSysColor(COLOR_GRAYTEXT)
                    : contrast              ? GetSysColor(COLOR_WINDOWTEXT)

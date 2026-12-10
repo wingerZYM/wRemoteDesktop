@@ -1,0 +1,11 @@
+action("generate_notices") {
+  script = "generate_notices.py"
+  inputs = [ "//remote_desktop/tools/binary_notices.py" ]
+  outputs = [ "$target_gen_dir/notices.cc" ]
+  depfile = "$target_gen_dir/notices.d"
+  args = rebase_path([ "//", root_build_dir, outputs[0], depfile ], root_build_dir)
+}
+source_set("notices") {
+  sources = [ "notices.h", "$target_gen_dir/notices.cc" ]
+  deps = [ ":generate_notices", "//third_party/zlib" ]
+}

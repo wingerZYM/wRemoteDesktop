@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 // A single native endpoint. The driver pairs this executable with the other
 // OS's build. Only the ordered MessagePipe and local file choices are faked.
 #include <cstdio>
@@ -12,12 +13,13 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
-#include "remote_desktop/app/session_icu.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/memory/raw_ref.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_executor.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/timer/timer.h"
+#include "remote_desktop/app/session_icu.h"
 #include "remote_desktop/shared/conversation.h"
 #if BUILDFLAG(IS_MAC)
 #include "remote_desktop/host/session_files.h"  // nogncheck: Mac Host peer only
@@ -45,7 +47,11 @@ class Wire final : public UploadPipe {
     handler_->OnMessagePipeOpen();
   }
   void Send(google::protobuf::MessageLite* message, base::OnceClosure done) override {
-    if (test_->mode != "chat") {
+    if (test_->mode == "chat-legacy" && static_cast<ChatPacket*>(message)->has_diagnostics()) {
+      if (done) std::move(done).Run();
+      return;
+    }
+    if (!test_->mode.starts_with("chat")) {
       const auto& packet = *static_cast<UploadPacket*>(message);
       if (packet.file().has_data() || packet.file().has_end())
         CHECK(base::PathExists(test_->wire.AppendASCII("approved")));
@@ -135,6 +141,8 @@ void WaitUntil(auto predicate) {
 // Two native processes exchange their real channel messages. No live desktop
 // or Host consent path is involved in this protocol test.
 void CheckChat(Scenario& test) {
+  diagnostics::Begin(test.sender);
+  diagnostics::Observe(test.sender ? "VIDEO_ENCODER codec=AV1 backend=libaom" : "VIDEO_DECODER codec=AV1 backend=dav1d");
   auto wire = std::make_unique<Wire>(test);
 #if BUILDFLAG(IS_MAC)
   bool paused = false;
@@ -164,7 +172,10 @@ void CheckChat(Scenario& test) {
       delivered |= entry.kind == Conversation::Kind::kOutgoing && entry.text == own &&
                    entry.status.id == remote_desktop::l10n::Id::kDelivered;
     }
-    return received && delivered;
+    const auto metrics = diagnostics::Read();
+    bool report = metrics.fields.contains(test.sender ? "peer_decoder_backend" : "peer_encoder_backend");
+    if (test.mode == "chat-legacy") CHECK(!report);
+    return received && delivered && (test.mode == "chat-legacy" || report);
   });
 }
 
@@ -227,7 +238,7 @@ int main(int argc, char** argv) {
 #if !BUILDFLAG(IS_MAC)
   CHECK(!args.HasSwitch("host-panel"));
 #endif
-  if (test.mode == "chat") {
+  if (test.mode.starts_with("chat")) {
     CheckChat(test);
     base::ThreadPoolInstance::Get()->Shutdown();
     return 0;

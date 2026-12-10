@@ -1,3 +1,6 @@
+#include "remote_desktop/app/support/ui.h"
+#include "remote_desktop/shared/diagnostics.h"
+#include "remote_desktop/shared/win/resource_ids.h"
 #include "base/strings/utf_string_conversions.h"
 #include "remote_desktop/viewer/viewer_window.h"
 
@@ -28,6 +31,8 @@
 #include "remote_desktop/app/l10n/language.h"
 
 namespace loc = remote_desktop::l10n;
+namespace support = remote_desktop::support;
+namespace diagnostics = remote_desktop::diagnostics;
 using loc::Id;
 using loc::Wide;
 
@@ -39,6 +44,7 @@ class Window final : public remote_desktop::ViewerWindow {
   explicit Window(base::RepeatingClosure quit, bool first_frame)
       : quit_(std::move(quit)), first_frame_(first_frame) {}
   ~Window() override {
+    support::CloseWinWindows(hwnd_);
     if (hwnd_)
       DestroyWindow(hwnd_);
   }
@@ -59,6 +65,7 @@ class Window final : public remote_desktop::ViewerWindow {
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"ChromiumRemoteDesktopViewer";
     cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(IDI_WRD_APP));
     if (!RegisterClassW(&cls))
       return false;
     hwnd_ = CreateWindowW(
@@ -79,6 +86,9 @@ class Window final : public remote_desktop::ViewerWindow {
       if (bar) DestroyMenu(bar);
       return false;
     }
+    HMENU tools = CreatePopupMenu();
+    support::AppendWinMenu(tools);
+    AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(tools), Wide(Id::kAppMenu));
     AppendMenuW(bar, MF_GRAYED | MF_STRING, kResolution, L"");
     AppendMenuW(bar, MF_STRING | MF_RIGHTJUSTIFY, kDisconnect, Wide(Id::kDisconnect));
     if (!SetMenu(hwnd_, bar)) {
@@ -106,6 +116,8 @@ class Window final : public remote_desktop::ViewerWindow {
                     kDisconnect, Wide(Id::kDisconnect));
         if (GetMenuState(menu, kSend, MF_BYCOMMAND) != UINT(-1))
           ModifyMenuW(menu, kSend, MF_BYCOMMAND | MF_STRING, kSend, Wide(Id::kSendFile));
+        support::RefreshWinMenu(GetSubMenu(menu, 1));
+        ModifyMenuW(menu, 1, MF_BYPOSITION | MF_POPUP, reinterpret_cast<UINT_PTR>(GetSubMenu(menu, 1)), Wide(Id::kAppMenu));
         UpdateDisplayMenu(true);
         DrawMenuBar(hwnd_);
       } else {
@@ -170,6 +182,8 @@ class Window final : public remote_desktop::ViewerWindow {
   }
   void DrawFrame(std::unique_ptr<webrtc::DesktopFrame> frame,
                  base::OnceClosure done) override {
+    if (!frame || !frame->data() || frame->size().is_empty()) { std::move(done).Run(); return; }
+    remote_desktop::diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
     ++frame_number_;
     if (hwnd_ && (!frame_ || !frame_->size().equals(frame->size()))) {
       const std::wstring size = std::to_wstring(frame->size().width()) + L" × " +
@@ -309,6 +323,8 @@ class Window final : public remote_desktop::ViewerWindow {
     }
     if (msg == WM_ENTERMENULOOP)
       ReleaseInput();
+    if (msg == WM_COMMAND && !lp && support::HandleWinCommand(hwnd, LOWORD(wp)))
+      return 0;
     if (msg == WM_COMMAND && !lp && LOWORD(wp) >= kFirstDisplay) {
       const size_t index = LOWORD(wp) - kFirstDisplay;
       if (client_ && index < menu_ids_.size())
@@ -392,6 +408,7 @@ class Window final : public remote_desktop::ViewerWindow {
           hr = S_OK;
         }
         if (hr == S_OK) {
+          diagnostics::PaintedFrame(mode_ == kDirect2d && !retry ? "Direct2D" : "GDI", frame_number_);
           displayed_ = true;
           if (metrics_.IsValid() && last_painted_frame_ != frame_number_) {
             last_painted_frame_ = frame_number_;

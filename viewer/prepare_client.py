@@ -57,6 +57,13 @@ header = replace_once(header, "  std::string host_id_;", """  bool OnIncomingFtl
                             const ftl::ChromotingMessage& message) override;
   bool accept_consent_status_ = true;
   std::string host_id_;""")
+header = '#include "build/build_config.h"\n#if BUILDFLAG(IS_WIN)\n#include "remote_desktop/viewer/win/audio_player.h"\n#else\n#include "remote_desktop/viewer/posix/audio_player.h"\n#endif\n' + header
+header = replace_once(header, "  std::string host_id_;", """#if BUILDFLAG(IS_WIN)
+  remote_desktop::WindowsAudioPlayer session_audio_;
+#else
+  remote_desktop::PosixAudioPlayer session_audio_;
+#endif
+  std::string host_id_;""")
 (output / "viewer_client.h").write_text(header)
 impl = (source / "remoting_client.cc").read_text()
 impl = replace_once(impl, '"remoting/client/common/remoting_client.h"', '"viewer_client.h"')
@@ -114,6 +121,10 @@ impl = ('#include <vector>\n#include "base/strings/string_util.h"\n'
 impl = replace_once(impl, """    const protocol::Capabilities& capabilities) {
   NOTIMPLEMENTED();""", """    const protocol::Capabilities& capabilities) {
   std::vector<std::string> supported;
+  if (HasCapability(capabilities.capabilities(), remote_desktop::kSystemAudioCapability)) {
+    supported.emplace_back(remote_desktop::kSystemAudioCapability);
+    session_audio_.AllowPlayback();
+  }
   // Negotiate per-monitor streams independently of file transfer.
   if (HasCapability(capabilities.capabilities(), protocol::kMultiStreamCapability))
     supported.emplace_back(protocol::kMultiStreamCapability);
@@ -173,6 +184,12 @@ bool RemotingClient::OnIncomingFtlMessage(
 }
 }  // namespace remoting
 """
+impl = ('#include "base/task/thread_pool.h"\n'
+        '#include "remote_desktop/shared/system_audio.h"\n' + impl)
+impl = replace_once(impl, "  connection_->set_video_renderer(video_renderer_.get());",
+                    """  connection_->set_video_renderer(video_renderer_.get());
+  connection_->InitializeAudio(base::ThreadPool::CreateSingleThreadTaskRunner(
+      {base::TaskPriority::USER_BLOCKING}), session_audio_.GetWeakPtr());""")
 (output / "viewer_client.cc").write_text(impl)
 
 # Upstream's probe replaces its renderer whenever any monitor's media or
@@ -281,3 +298,23 @@ ftl = replace_once(ftl_source.read_text(), "std::move(callback), std::move(retry
                    "remote_desktop::SignalingDrain::Track(std::move(callback)), std::move(retry_policy));")
 (output / "viewer_ftl_signal_strategy.cc").write_text(
     '#include "remote_desktop/viewer/signaling_drain.h"\n' + ftl)
+
+# WebRTC already reports Host capture/encode timing and byte counts. Keep its
+# matching of RTP timestamps; only provide the previously absent consumer.
+wrapper = (source / "frame_consumer_wrapper.cc").read_text()
+wrapper = '#include "remote_desktop/shared/diagnostics.h"\n#include "remoting/protocol/frame_stats.h"\n#include "base/no_destructor.h"\n' + wrapper
+wrapper = replace_once(wrapper, '  return nullptr;\n}\n\n}  // namespace remoting', '''  class Stats final : public protocol::FrameStatsConsumer {
+   public:
+    void OnVideoFrameStats(const protocol::FrameStats& stats) override {
+      const auto& h = stats.host_stats;
+      remote_desktop::diagnostics::VideoTiming(h.frame_size,
+          h.rtt_estimate.InMillisecondsF(), h.capture_delay.InMillisecondsF(),
+          h.encode_delay.InMillisecondsF());
+    }
+  };
+  static base::NoDestructor<Stats> stats;
+  return stats.get();
+}
+
+}  // namespace remoting''')
+(output / "viewer_frame_consumer.cc").write_text(wrapper)

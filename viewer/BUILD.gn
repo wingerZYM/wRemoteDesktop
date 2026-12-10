@@ -23,6 +23,7 @@ if (is_win || is_linux || is_mac) {
       ftl,
       "$client/remoting_client.cc",
       "$client/remoting_client.h",
+      "$client/frame_consumer_wrapper.cc",
       "$protocol/webrtc_connection_to_host.cc",
       "$protocol/webrtc_connection_to_host.h",
     ]
@@ -32,6 +33,7 @@ if (is_win || is_linux || is_mac) {
       "$target_gen_dir/viewer_ftl_signal_strategy.cc",
       "$target_gen_dir/viewer_connection.cc",
       "$target_gen_dir/viewer_connection.h",
+      "$target_gen_dir/viewer_frame_consumer.cc",
     ]
     args = [
       rebase_path(client, root_build_dir),
@@ -107,7 +109,7 @@ if (is_win || is_linux || is_mac) {
       "$target_gen_dir/viewer_ftl_signal_strategy.cc",
       "$target_gen_dir/viewer_connection.cc",
       "//remoting/client/common/client_status_observer.h",
-      "//remoting/client/common/frame_consumer_wrapper.cc",
+      "$target_gen_dir/viewer_frame_consumer.cc",
       "//remoting/client/common/frame_consumer_wrapper.h",
       "session_clipboard.cc",
       "session_clipboard.h",
@@ -117,6 +119,9 @@ if (is_win || is_linux || is_mac) {
       "viewer.h",
       "viewer_window.h",
     ]
+    if (!is_win) {
+      sources += [ "posix/audio_player.cc", "posix/audio_player.h" ]
+    }
     include_dirs = [ target_gen_dir ]
     deps = [
     "//remote_desktop/app/l10n",
@@ -140,8 +145,16 @@ if (is_win || is_linux || is_mac) {
       "//services/network/public/cpp",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
+    if (!is_win) {
+      deps += [ "//remote_desktop/shared:session_audio_manager" ]
+    }
     if (is_win) {
-      sources += [ "win/viewer_window.cc" ]
+      sources += [
+        "win/audio_player.cc",
+        "win/audio_player.h",
+        "win/viewer_window.cc",
+      ]
+      libs = [ "winmm.lib" ]
       deps += [
         ":viewer_paint",
         "//ui/events:dom_keycode_converter",

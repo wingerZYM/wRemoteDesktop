@@ -17,7 +17,13 @@ wRD lets two people share and control a desktop across Windows, macOS, and Linux
 | macOS | Log in and unlock the foreground desktop. Choose **Check permissions…** on the Host to open System Settings and grant Screen Recording and Accessibility access. Reopen the app if macOS asks. |
 | Linux | X11 requires Xorg with XTEST support. Wayland requires PipeWire and a desktop portal that supports RemoteDesktop and ScreenCast. After approving the request, select a screen and allow control in the system picker. |
 
-The interface follows the system language by default. On Windows and Linux, switch between English and Simplified Chinese under **Settings → Language / 语言**. On macOS, use the application menu.
+Sound sharing starts off. Once a compatible Viewer connects, the Host user can select **Share this computer's sound** under **Assistance options**. Clearing it stops capture. Selecting it again resumes audio in the same session. Mac capture requires macOS 13 or later. Linux captures the default output monitor through PulseAudio or the PipeWire PulseAudio service. On Wayland, focus the checkbox and press **F12** on the Host to confirm the change.
+
+For v1.3.2, session audio switching has been verified on Windows and GNOME Wayland Hosts, and Viewer playback on Windows, Linux, and Intel macOS. A Mac Host → Windows Chromium 159 Viewer session has also passed audio on/off/on without reconnecting. The Mac Host's Chromium baseline and CPU architecture were not recorded, so per-baseline Mac Host and Apple Silicon coverage remain unconfirmed. See the [acceptance record](docs/testing.md#macos-host-声音开关验收).
+
+The interface follows the system language by default. On Windows and Linux, switch between English and Simplified Chinese under **Menu → Language / 语言**. On macOS, use the application menu.
+
+In v1.3.3, the menu provides **About**, offline **Open-source licenses and notices**, live **Connection information**, and **Export diagnostics** with a preview. Diagnostics stay local until you choose to share the saved ZIP. [Menu and diagnostics guide (Chinese)](docs/support-menu.md)
 
 ## Choose a signaling service
 
@@ -49,3 +55,5 @@ The following guides are in Simplified Chinese.
 The original wRD code is copyright © 2026 wingerZYM and is available under the [BSD 3-Clause License](LICENSE). Chromium, WebRTC, and other third-party components retain their respective licenses and copyright notices.
 
 Binary packages include the original project license and third-party notices. See [binary redistribution](docs/binary-distribution.md) for their locations, the self-built OpenH264 encoder and release obligations.
+
+Client applications embed the complete third-party notices for offline reading and export from **About → Open-source licenses and notices**. The package also includes this project’s `LICENSE`.

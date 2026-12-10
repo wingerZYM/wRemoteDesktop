@@ -20,6 +20,7 @@ config("product_version") {
   defines = [
     "WRD_PRODUCT_VERSION=\"$_product_version\"",
     "WRD_DISPLAY_VERSION=\"$_product_version ($_chromium_major)\"",
+    "WRD_CHROMIUM_MAJOR=$_chromium_major",
   ]
   if (is_win) {
     defines += [ "WRD_FILE_VERSION=$_major,$_minor,$_patch,0" ]
@@ -111,6 +112,11 @@ if (is_win) {
 } else if (is_mac) {
   import("//build/config/mac/rules.gni")
 
+  bundle_data("app_icon") {
+    sources = [ "host/assets/assist.icns" ]
+    outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+  }
+
   declare_args() {
     # tools/build.py signs the complete bundle after stripping.
     wrd_mac_sign_after_link = false
@@ -131,6 +137,7 @@ foreach(role,
       defines = [ "WRD_PROGRAM_NAME=\"$app_name\"" ]
       sources = [ "app/mac/main.mm" ]
       deps = [
+        ":app_icon",
         "//base:compiler_specific",
         "//remote_desktop/app:shell",
       ]
@@ -288,6 +295,9 @@ group("tests") {
     "//remote_desktop/tests:host_launcher_test",
     "//remote_desktop/tests:viewer_launcher_test",
   ]
+  if (is_mac || is_linux) {
+    deps += [ "//remote_desktop/tests:posix_audio_device_test" ]
+  }
   if (is_mac) {
     deps += [
       "//remote_desktop/tests:mac_host_clipboard_init_test",
@@ -343,4 +353,10 @@ group("tests") {
       "//remote_desktop/tests:gtk_viewer_paint_test",
     ]
   }
+}
+
+# One root keeps both clients reachable with GN versions that retain only the
+# final --root-pattern option during regeneration.
+group("clients") {
+  deps = [ ":wRDHost", ":wRDViewer" ]
 }

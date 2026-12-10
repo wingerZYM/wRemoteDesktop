@@ -17,6 +17,21 @@
 | Linux X11 / Wayland | 从 Windows 运行 [Linux Host 首帧和输入](../tests/verify_linux_host.py)、[双向沟通及文件确认](../tests/verify_linux_host_conversation.py) 或 [剪贴板回归](../tests/verify_wayland_host_clipboard.py)。反过来用 Linux Viewer 连 Windows Host 时可运行[手势及文件回归](../tests/verify_linux_gestures.py)。 |
 | macOS | Windows 端运行 [Mac Viewer 首帧](../tests/verify_mac_first_frame.py) 或 [Mac Host 会话](../tests/verify_mac_host.py)。使用 SSH 时显式传入 `--mac` 和自己的测试主机；共享授权、输入法及文件选择需在前台图形桌面验收。 |
 
+## macOS Host 声音开关验收
+
+2026-12-10，使用真实 Mac Host 与另一台电脑上的 Windows x64 Viewer 1.3.2（Chromium 159）完成一次有人值守的跨机会话。Mac 本机用户允许共享并操作 **协助选项 → 共享此电脑的声音**，音乐持续在 Mac 播放。Viewer 收到 3600×2338 桌面首帧，声音开关测试期间沿用同一会话、同一 Viewer 进程。
+
+| 操作 | 接收端观测 | 结果 |
+| --- | --- | --- |
+| 开启共享声音 | Viewer 报告 `AUDIO_PLAYING`，该 Viewer 进程的 Windows Core Audio 独立音量计测到非零输出。 | 通过 |
+| 取消勾选，Mac 音乐继续播放 | 关闭阶段选取的 114 次连续采样峰值均为 0，连接保持。 | 通过 |
+| 在同一会话再次勾选 | 本机用户确认已重新开启且音乐一直播放；Viewer 连续十多秒测到非零输出，无需重连。 | 通过 |
+| 验收后从 Viewer 断开 | Viewer 正常退出，退出码为 0。 | 通过 |
+
+本次结论为 **Mac Host → Windows 159 Viewer 的会话内音频开关通过**。音量计仅测该 Viewer 进程，避免将接收电脑的其他声音误判为远端音频。
+
+本次未核实 Mac Host 的 Chromium 基线、芯片架构和 macOS 版本，因此不能据此分别声明 138、159 两种 Mac Host 或 Apple Silicon 已完成实机验收。该记录同步收录到两条开发线，仍需补齐 Host 版本与设备信息及对应组合的覆盖。本轮未验证重新建立会话后默认关闭，也未测量音质和音画同步延迟。
+
 ## 编解码与绘制
 
 - **Windows** · `windows_h264_test.exe --require-viewer-hardware` 检查 AV1、H.264 连续解码、像素和回退。具有 AV1 编码能力的设备可用 `--require-av1-hardware` 验证硬编实际出帧和会话中回退。

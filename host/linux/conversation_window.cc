@@ -9,7 +9,9 @@
 #include "base/functional/bind.h"
 #include "base/task/bind_post_task.h"
 #include "remote_desktop/host/host.h"
+#include "remote_desktop/host/system_audio.h"
 #include "remote_desktop/host/linux/host_platform.h"
+#include "remote_desktop/shared/linux/assist_icon.h"
 #include "remote_desktop/shared/linux/local_action.h"
 #include "remote_desktop/host/session_files.h"
 #include "remote_desktop/shared/linux/upload_dialog.h"
@@ -20,6 +22,7 @@ namespace remote_desktop {
 LinuxConversationWindow::LinuxConversationWindow(
     scoped_refptr<base::SequencedTaskRunner> network)
     : window_(gtk_window_new(GTK_WINDOW_TOPLEVEL)) {
+  SetAssistWindowIcon(GTK_WINDOW(window_));
   auto set_title = [this] {
     gtk_window_set_title(
         GTK_WINDOW(window_),
@@ -72,9 +75,11 @@ void LinuxConversationWindow::Poll() {
   pollfd input{STDIN_FILENO, POLLIN, 0};
   char command;
   if (poll(&input, 1, 0) > 0 && (input.revents & POLLIN) &&
-      read(STDIN_FILENO, &command, 1) == 1 && command == kOpenChatCommand &&
-      available) {
-    panel_.Present();
+      read(STDIN_FILENO, &command, 1) == 1) {
+    if (command == kEnableAudioCommand || command == kDisableAudioCommand)
+      SetHostAudioEnabled(command == kEnableAudioCommand);
+    else if (command == kOpenChatCommand && available)
+      panel_.Present();
   }
 }
 }  // namespace remote_desktop

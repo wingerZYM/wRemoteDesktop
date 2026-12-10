@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/host/host.h"
 
 #include <thread>
@@ -164,6 +165,7 @@ class Session final : public extensions::NativeMessageHost::Client {
 };
 }  // namespace
 int RunHost() {
+  diagnostics::Begin(true);
   base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry> memory;
   remoting::HostSettings::Initialize();
   InitializeHostPlatform();
@@ -225,6 +227,10 @@ int RunHost() {
     return 1;
   }
   base::RunLoop drained;
+  base::RepeatingTimer diagnostics_timer;
+  diagnostics_timer.Start(FROM_HERE, base::Seconds(1), base::BindRepeating([] {
+    auto line = diagnostics::WireSnapshot(); if (!line.empty()) Status(line);
+  }));
   auto upstream = remoting::ChromotingHostContext::Create(
       base::MakeRefCounted<remoting::AutoThreadTaskRunner>(
           ui.task_runner(), drained.QuitClosure()));

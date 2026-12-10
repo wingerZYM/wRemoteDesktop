@@ -15,6 +15,16 @@ def insert_after(anchor, addition):
 
 insert_after('#include "remoting/protocol/webrtc_transport.h"',
              '\n#include "remote_desktop/shared/runtime.h"')
+insert_after('#include "remote_desktop/shared/runtime.h"',
+             '\n#include "remote_desktop/shared/desktop_field_trials.h"'
+             '\n#include "third_party/webrtc/api/environment/environment_factory.h"')
+insert_after("    pcf_deps.env = WebRtcEnvironment();", """
+    if (encoder_factory) {
+      webrtc::EnvironmentFactory environment(*pcf_deps.env);
+      environment.Set(std::make_unique<remote_desktop::DesktopFieldTrials>(*pcf_deps.env));
+      pcf_deps.env = environment.Create();
+    }
+""")
 insert_after("    webrtc::PeerConnectionInterface::RTCConfiguration rtc_config;", """
     if (remote_desktop::UseRelayOnly())
       rtc_config.type = webrtc::PeerConnectionInterface::kRelay;

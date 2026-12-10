@@ -11,6 +11,7 @@
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/runtime.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/openh264/src/codec/api/wels/codec_api.h"
@@ -200,9 +201,10 @@ class PreferredEncoder final : public Encoder {
       std::move(done).Run(EncodeResult::SUCCEEDED, nullptr);
       return;
     }
+    encode_started_ = base::TimeTicks::Now();
+    capture_ms_ = frame->capture_time_ms();
     if (!use_software_ && !gpu_) {
-      gpu_ = CreatePlatformHardwareEncoder(
-          codec_, frame->size(), params.fps);
+      gpu_ = CreatePlatformHardwareEncoder(codec_, frame->size(), params.fps);
       if (!gpu_) {
         SelectSoftware("unsupported-profile");
       }
@@ -255,10 +257,15 @@ class PreferredEncoder final : public Encoder {
     }
     watchdog_.Stop();
     pending_.reset();
+    diagnostics::EncodedFrame(packet->data->size(), packet->dimensions.width(),
+                              packet->dimensions.height());
     ReportFrame("hardware");
     std::move(done_).Run(status, std::move(packet));
   }
   void ReportFrame(const char* backend) {
+    diagnostics::VideoTiming(
+        0, -1, capture_ms_,
+        (base::TimeTicks::Now() - encode_started_).InMillisecondsF());
     if (!reported_) {
       Status(std::string("VIDEO_ENCODER codec=") + CodecName() +
              " backend=" + backend);
@@ -302,6 +309,9 @@ class PreferredEncoder final : public Encoder {
         std::move(done).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
         return;
       }
+      diagnostics::EncodedFrame(packet->data->size(),
+                                packet->dimensions.width(),
+                                packet->dimensions.height());
       ReportFrame(codec_ == webrtc::kVideoCodecAV1 ? "libaom" : "OpenH264");
     }
     std::move(done).Run(status, std::move(packet));
@@ -313,6 +323,8 @@ class PreferredEncoder final : public Encoder {
   FrameParams params_;
   EncodeCallback done_;
   base::OneShotTimer watchdog_;
+  base::TimeTicks encode_started_;
+  int capture_ms_ = 0;
   bool use_software_ = false;
   bool reported_ = false;
 #if BUILDFLAG(IS_LINUX)

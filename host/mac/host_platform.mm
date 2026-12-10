@@ -3,6 +3,7 @@
 #import <Security/AuthSession.h>
 
 #include "remote_desktop/host/host.h"
+#include "remote_desktop/host/system_audio.h"
 #include "remote_desktop/host/session_files.h"
 #import "remote_desktop/shared/mac/conversation_panel.h"
 #include "base/task/bind_post_task.h"
@@ -110,10 +111,13 @@ class MacHostWindow {
     if (poll(&input, 1, 0) <= 0)
       return true;
     char command;
-    if (!(input.revents & POLLIN) || read(STDIN_FILENO, &command, 1) != 1 ||
-        command != kOpenChatCommand)
+    if (!(input.revents & POLLIN) || read(STDIN_FILENO, &command, 1) != 1)
       return false;
-    if (available) {
+    if (command == kEnableAudioCommand || command == kDisableAudioCommand) {
+      SetHostAudioEnabled(command == kEnableAudioCommand);
+      return true;
+    }
+    if (command == kOpenChatCommand && available) {
       if (@available(macOS 14.0, *))
         [NSApp activate];
       else

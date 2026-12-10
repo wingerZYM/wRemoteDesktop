@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/win/resource_ids.h"
 #include "remote_desktop/app/l10n/language.h"
 #include "remote_desktop/shared/win/conversation_panel.h"
 
@@ -46,6 +47,7 @@ bool ConversationPanel::Create(HWND owner, base::RepeatingClosure send_file) {
   WNDCLASSW wc{};
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_WRD_APP));
   wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
   wc.lpfnWndProc = Proc;
   wc.lpszClassName = L"wRDConversation";

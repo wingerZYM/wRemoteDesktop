@@ -65,6 +65,8 @@ source_set("host_core") {
   sources = [
     "../text_clipboard.cc",
     "../text_clipboard.h",
+    "../system_audio.cc",
+    "../posix/loopback_audio.cc",
     "../consent_dialog.cc",
     "../consent_dialog.h",
     "../sharing_indicator.h",
@@ -93,6 +95,7 @@ source_set("host_core") {
   ]
   deps = [
     "//remote_desktop/app/l10n",
+    "//remote_desktop/shared:session_audio_manager",
     ":prepare_lifetime",
     ":prepare_continue_prompt",
     ":prepare_sharing_indicator",

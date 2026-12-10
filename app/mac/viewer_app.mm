@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/diagnostics.h"
 #import <AppKit/AppKit.h>
 
 #import "remote_desktop/app/mac/launcher_window.h"
@@ -211,6 +212,7 @@ using loc::Tr;
 namespace remote_desktop {
 
 int RunMacViewer(int argc, char** argv) {
+  diagnostics::SetRole(false);
   base::AtExitManager exit;
   base::CommandLine::Init(argc, argv);
   const auto* args = base::CommandLine::ForCurrentProcess();

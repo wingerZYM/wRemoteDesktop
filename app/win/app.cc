@@ -1,3 +1,4 @@
+#include "remote_desktop/app/support/ui.h"
 #include <windows.h>
 #include <winsock2.h>
 #include <algorithm>
@@ -88,6 +89,7 @@ std::string ReadInvitation() {
 class App {
  public:
   ~App() {
+    remote_desktop::support::CloseWinWindows(hwnd_);
     if (code_font_)
       DeleteObject(code_font_);
   }
@@ -133,7 +135,7 @@ class App {
       Text(id == IDC_SEND_FILE
                ? (host_.unread().has_value() ? Id::kChatLocalOnly
                               : Id::kSendLocalOnly)
-               : Id::kGrantLocalOnly);
+               : id == IDC_SHARE_AUDIO ? Id::kAudioLocalOnly : Id::kGrantLocalOnly);
       return false;
     }
     local_button_ = nullptr;
@@ -148,11 +150,13 @@ class App {
       self = reinterpret_cast<App*>(lp);
       SetWindowLongPtrW(hwnd, DWLP_USER, lp);
       self->hwnd_ = hwnd;
+      remote_desktop::diagnostics::SetRole(kHost);
 #ifdef REMOTE_DESKTOP_HOST
       self->host_view_.Init(hwnd);
 #endif
       HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LAUNCHER));
       SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+      SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
 #ifndef REMOTE_DESKTOP_HOST
       LOGFONTW font{};
       HFONT original = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
@@ -168,7 +172,7 @@ class App {
 
 #else
       self->LayoutOptions();
-      for (int id : {IDC_SEND_FILE, IDC_RESTART_ADMIN})
+      for (int id : {IDC_SEND_FILE, IDC_RESTART_ADMIN, IDC_SHARE_AUDIO})
         SetWindowSubclass(GetDlgItem(hwnd, id), LocalButton, id,
                           reinterpret_cast<DWORD_PTR>(self));
       self->elevated_ =
@@ -202,6 +206,9 @@ class App {
         return TRUE;
       }
       case WM_ERASEBKGND:
+        // WM_PAINT fills the entire client area in the composited paint pass.
+        SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, TRUE);
+        return TRUE;
       case WM_PRINTCLIENT:
         self->host_view_.Paint(reinterpret_cast<HDC>(wp));
         return TRUE;
@@ -255,6 +262,8 @@ class App {
     }
     if (msg != WM_COMMAND)
       return FALSE;
+    if (remote_desktop::support::HandleWinCommand(hwnd, LOWORD(wp)))
+      return TRUE;
     switch (LOWORD(wp)) {
       case IDM_LANGUAGE_SYSTEM:
       case IDM_LANGUAGE_CHINESE:
@@ -273,6 +282,19 @@ class App {
         break;
       case IDC_CLOSE_HOST:
         self->Close();
+        break;
+      case IDC_SHARE_AUDIO:
+        if (HIWORD(wp) == BN_CLICKED && self->TakeLocalClick(IDC_SHARE_AUDIO, lp)) {
+          const bool enable = IsDlgButtonChecked(hwnd, IDC_SHARE_AUDIO) != BST_CHECKED;
+          const char command = enable ? remote_desktop::kEnableAudioCommand
+                                      : remote_desktop::kDisableAudioCommand;
+          DWORD written = 0;
+          if (WriteFile(self->input_.get(), &command, 1, &written, nullptr) && written == 1)
+            self->audio_pending_ = true;
+          else
+            self->Text(Id::kDisconnected);
+          self->Buttons();
+        }
         break;
       case IDC_OPTIONS:
         self->options_expanded_ = !self->options_expanded_;
@@ -385,6 +407,8 @@ class App {
     HMENU bar = GetMenu(hwnd_);
 #endif
     HMENU settings = GetSubMenu(bar, 0);
+    remote_desktop::support::AppendWinMenu(settings);
+    remote_desktop::support::RefreshWinMenu(settings);
     HMENU languages = GetSubMenu(settings, 0);
     const auto rename = [](HMENU menu, UINT position, Id text) {
       MENUITEMINFOW info{sizeof(info)};
@@ -392,7 +416,7 @@ class App {
       info.dwTypeData = const_cast<wchar_t*>(Wide(text));
       SetMenuItemInfoW(menu, position, TRUE, &info);
     };
-    rename(bar, 0, Id::kSettings);
+    rename(bar, 0, Id::kAppMenu);
     rename(settings, 0, Id::kLanguage);
     rename(languages, 0, Id::kSystem);
     const UINT checked = preference_ == loc::Language::kSystem ? IDM_LANGUAGE_SYSTEM
@@ -408,6 +432,7 @@ class App {
     LayoutOptions();
     SetDlgItemTextW(hwnd_, IDC_PRIMARY, Wide(Id::kCopyCode));
     SetDlgItemTextW(hwnd_, IDC_RENEW, Wide(Id::kRenew));
+    SetDlgItemTextW(hwnd_, IDC_SHARE_AUDIO, Wide(Id::kShareSystemAudio));
     SetDlgItemTextW(hwnd_, IDC_TOGETHER, Wide(Id::kTogether));
     SetDlgItemTextW(hwnd_, IDC_RESTART_ADMIN, Wide(elevated_ ? Id::kControlGranted : Id::kFullControl));
     SetDlgItemTextW(hwnd_, IDC_ADMIN_NOTE, Wide(note_));
@@ -471,6 +496,9 @@ class App {
       EnableWindow(GetDlgItem(hwnd_, IDC_PRIMARY),
                    host_.copy_enabled());
 #ifdef REMOTE_DESKTOP_HOST
+      EnableWindow(GetDlgItem(hwnd_, IDC_SHARE_AUDIO),
+                   audio_available_ && !audio_pending_ && host_.connected() &&
+                       !host_.stopping() && !closing_);
       EnableWindow(GetDlgItem(hwnd_, IDC_SEND_FILE),
                    host_.connected() && (file_ready_ || host_.unread()) && !host_.stopping() &&
                        !closing_ && !elevating_);
@@ -588,6 +616,25 @@ class App {
   void Event(std::string_view line) {
     if (Stopping())
       return;
+#ifdef REMOTE_DESKTOP_HOST
+    if (line.starts_with("AUDIO_")) {
+      if (line == "AUDIO_READY") {
+        audio_available_ = true;
+      } else if (line == "AUDIO_UNAVAILABLE") {
+        audio_available_ = false;
+        SetNote(Id::kAudioUnavailable);
+      } else {
+        audio_pending_ = false;
+        CheckDlgButton(hwnd_, IDC_SHARE_AUDIO, line == "AUDIO_ON" ? BST_CHECKED : BST_UNCHECKED);
+        if (line == "AUDIO_ERROR")
+          SetNote(Id::kAudioFailed);
+        else if (note_ == Id::kAudioFailed)
+          SetNote(elevated_ ? Id::kEndFullControl : Id::kElevationNote);
+      }
+      Buttons();
+      return;
+    }
+#endif
     if (line.starts_with("ICE_SELECTED ")) {
       auto path = base::CommandLine::ForCurrentProcess()->GetSwitchValuePath("route-log");
       if (!path.empty()) {
@@ -665,6 +712,13 @@ class App {
     }
     if (exited) {
       process_.Close();
+#ifdef REMOTE_DESKTOP_HOST
+      audio_available_ = false;
+      audio_pending_ = false;
+      CheckDlgButton(hwnd_, IDC_SHARE_AUDIO, BST_UNCHECKED);
+      if (note_ == Id::kAudioFailed || note_ == Id::kAudioUnavailable)
+        SetNote(elevated_ ? Id::kEndFullControl : Id::kElevationNote);
+#endif
       file_ready_ = false;
       input_.Close();
       output_.Close();
@@ -720,6 +774,8 @@ class App {
   ViewerLauncher::Attempt attempt_ = 0;
 #ifdef REMOTE_DESKTOP_HOST
   remote_desktop::HostLauncherView host_view_;
+  bool audio_available_ = false;
+  bool audio_pending_ = false;
   bool options_expanded_ = false;
   HWND local_button_ = nullptr;
   bool elevated_ = false;
