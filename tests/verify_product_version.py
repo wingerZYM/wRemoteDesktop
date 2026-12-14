@@ -13,19 +13,22 @@ def product_version():
     return ".".join(str(int(fields[key])) for key in ("MAJOR", "MINOR", "PATCH"))
 
 
-def verify(bin_dir):
+def verify(bin_dir, client_only=False):
     version = product_version()
-    roles = ["Host", "Viewer"]
-    if sys.platform != "darwin":
-        roles.append("Signaling")
+    names = ["wRemoteDesktop"]
+    if not client_only and sys.platform == "win32" and not (bin_dir / "wRemoteDesktop.exe").is_file():
+        names = ["wRDHost", "wRDViewer"]
+    if not client_only and sys.platform != "darwin":
+        names.append("wRDSignaling")
     with tempfile.TemporaryDirectory() as temporary:
-        for role in roles:
-            name = "wRD" + role
+        for name in names:
             if sys.platform == "darwin":
                 bundle = bin_dir / (name + ".app") / "Contents"
                 binary = bundle / "MacOS" / name
                 with (bundle / "Info.plist").open("rb") as stream:
                     info = plistlib.load(stream)
+                assert info["CFBundleExecutable"] == name
+                assert info["CFBundleIdentifier"] == "local.remote-desktop." + name
                 assert info["CFBundleVersion"] == info["CFBundleShortVersionString"] == version
             else:
                 binary = bin_dir / (name + ".exe" if sys.platform == "win32" else name)
@@ -38,4 +41,7 @@ def verify(bin_dir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True)
-    verify(parser.parse_args().bin.resolve(strict=True))
+    parser.add_argument("--client-only", action="store_true",
+                        help="Check the unified client in an extracted archive without a server")
+    args = parser.parse_args()
+    verify(args.bin.resolve(strict=True), args.client_only)

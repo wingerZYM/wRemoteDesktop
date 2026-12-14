@@ -92,7 +92,7 @@ class Stream {
       const webrtc::DesktopFrame& frame,
       const Encoder::FrameParams& params,
       webrtc::VideoCodecType codec) {
-    const int bitrate = std::clamp(params.bitrate_kbps, 64, 100000);
+    const int bitrate = std::clamp(params.bitrate_kbps, 1, 100000);
     if (!cqp_ && bitrate != bitrate_) {
       g_object_set(encoder_, "bitrate", static_cast<guint>(bitrate), nullptr);
     }
@@ -346,10 +346,8 @@ class VaapiEncoder final : public Encoder {
 };
 }  // namespace
 
-std::unique_ptr<Encoder> CreatePlatformHardwareEncoder(
-    webrtc::VideoCodecType codec,
-    webrtc::DesktopSize,
-    int) {
+std::unique_ptr<Encoder> CreateNativeHardwareEncoder(
+    webrtc::VideoCodecType codec) {
   return std::make_unique<VaapiEncoder>(codec);
 }
 }  // namespace remote_desktop

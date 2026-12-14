@@ -26,11 +26,11 @@ def verify(binary, protoc, source):
                                 input=data, stdout=subprocess.PIPE, check=True)
         return result.stdout
 
-    for flags, expected in [
-        (["--turn-urls=" + ",".join(urls + [urls[-1]])], urls),
-        (["--turn-urls=" + urls[-1]], [urls[-1]]),
+    for flags, expected, cap in [
+        (["--turn-urls=" + ",".join(urls + [urls[-1]])], urls, 12000),
+        (["--turn-urls=" + urls[-1], "--turn-max-rate-kbps=2100"], [urls[-1]], 2100),
         (["--turn-endpoint=127.0.0.1:3478"],
-         ["stun:127.0.0.1:3478", "turn:127.0.0.1:3478?transport=udp"]),
+         ["stun:127.0.0.1:3478", "turn:127.0.0.1:3478?transport=udp"], 12000),
     ]:
         with service(binary, "--http-loopback", "--advertise-host=qa.test", "--advertise-port=443",
                      "--relay-only", *flags) as (state, profile, port):
@@ -65,6 +65,7 @@ def verify(binary, protoc, source):
                 result = proto("remoting.apis.v1.GetIceConfigResponse", "network_traversal_messages",
                                "decode", post(ice, token)).decode()
                 assert re.findall(r'urls: "([^"]+)"', result) == expected
+                assert re.findall(r"max_rate_kbps: (\d+)", result) == [str(cap)]
                 username, = re.findall(r'username: "([^"]+)"', result)
                 credential, = re.findall(r'credential: "([^"]+)"', result)
                 expiry, identity = username.split(":")
@@ -75,6 +76,10 @@ def verify(binary, protoc, source):
             post("/assist/end", host)
             post(ice, viewer, status=401)
     with TemporaryDirectory() as temp:
+        for value in ("", "0", "-1", "1.5", "100001"):
+            rc = subprocess.run([binary, "--port=0", f"--state-dir={temp}",
+                                 "--turn-max-rate-kbps=" + value], capture_output=True, timeout=4)
+            assert rc.returncode and b"Expected --turn-max-rate-kbps" in rc.stderr, value
         for value in ("", "stun:qa.test", "turns:qa.test:443?transport=udp",
                       "turn:user@qa.test", "turn:qa.test:65536", "turn:qa.test:0",
                       "turn:224.0.0.1", "turn:[ff02::1]", "turn:[::ffff:224.0.0.1]",

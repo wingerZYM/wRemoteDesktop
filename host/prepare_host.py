@@ -59,6 +59,17 @@ def prepare_peer(peer_src, peer_out, *, windows):
         # optional experiment plugin probes a separate remoting_host.exe and loads
         # Media Foundation synchronously on the signaling thread before consent.
         peer = replace(peer, "  connection_->session()->AddPlugin(&host_experiment_session_plugin_);\n", "")
+    peer = ('#include "remote_desktop/host/system_audio.h"\n'
+            '#include "remote_desktop/shared/system_audio.h"\n' + peer)
+    peer = replace(peer, "desktop_environment_->CreateAudioCapturer()",
+                   "remote_desktop::CreateSwitchableSystemAudio()")
+    peer = replace(peer, "  host_capabilities_.append(protocol::kRtcLogTransferCapability);",
+                   '  host_capabilities_.append(remote_desktop::kSystemAudioCapability).append(" ");\n'
+                   '  host_capabilities_.append(protocol::kRtcLogTransferCapability);')
+    peer = replace(peer, "      IntersectCapabilities(*client_capabilities_, host_capabilities_);",
+                   "      IntersectCapabilities(*client_capabilities_, host_capabilities_);\n"
+                   "  remote_desktop::SetAudioViewerAvailable(\n"
+                   "      HasCapability(capabilities_, remote_desktop::kSystemAudioCapability));")
     peer = replace(peer, "host_capabilities_.append(protocol::kFileTransferCapability);",
                    """host_capabilities_.append(remote_desktop::kUploadCapability);
     host_capabilities_.append(" ").append(remote_desktop::kHostSendCapability);""")
@@ -108,6 +119,85 @@ def prepare_peer(peer_src, peer_out, *, windows):
   clipboard_echo_filter_.set_client_stub(connection_->client_stub());""",
                    """  host_clipboard_filter_.set_clipboard_stub(input_injector_.get());
   client_clipboard_filter_.set_clipboard_stub(connection_->client_stub());""")
+    if "--mac" in sys.argv:
+        peer = '#include "viewport_connection.h"\n' + peer
+        peer = replace(peer, '  host_capabilities_.append(remote_desktop::kChatCapability);',
+                       '  if (remote_desktop::ViewportEncodingEnabled())\n'
+                       '    host_capabilities_.append(remote_desktop::kViewportCapability).append(" ");\n'
+                       '  host_capabilities_.append(remote_desktop::kChatCapability);')
+        peer = replace(peer, "  if (message.has_type()) {", """  if (message.type() == remote_desktop::kViewportCapability) {
+    if (is_authenticated_ && connection_->peer_connection_controls() &&
+        HasCapability(capabilities_, remote_desktop::kViewportCapability)) {
+      if (auto size = remote_desktop::VideoViewport::Parse(message.data()))
+        static_cast<protocol::MacViewportConnection*>(connection_.get())->SetViewport(*size);
+    }
+    return;
+  }
+  if (message.has_type()) {""")
+        peer = replace(peer, "    connection_->peer_connection_controls()->SetPreferredBitrates(",
+                       "    static_cast<protocol::MacViewportConnection*>(connection_.get())->SetViewerBitrates(")
+        peer = replace(peer, "    target_framerate_ = video_control.target_framerate();",
+                       """    target_framerate_ = video_control.target_framerate();
+    if (connection_->peer_connection_controls())
+      static_cast<protocol::MacViewportConnection*>(connection_.get())->SetViewportFrameRate(target_framerate_);""")
+    peer = '#include "remote_desktop/shared/host_video.h"\n' + peer
+    peer = replace(peer, "  host_capabilities_.append(remote_desktop::kChatCapability);",
+                   """  if (remote_desktop::HostVideo::Enabled())
+    host_capabilities_.append(remote_desktop::kRouteCapability).append(" ");
+  host_capabilities_.append(remote_desktop::kChatCapability);""")
+    apply = ("static_cast<protocol::MacViewportConnection*>(connection_.get())->SetViewerBitrates"
+             if "--mac" in sys.argv else "connection_->peer_connection_controls()->SetPreferredBitrates")
+    peer = replace(peer, "  if (message.has_type()) {", """  if (message.type() == remote_desktop::kRouteCapability) {
+    if (channels_connected_ && connection_ &&
+        HasCapability(capabilities_, remote_desktop::kRouteCapability)) {
+      auto* video = remote_desktop::HostVideo::Find(connection_->peer_connection_controls());
+      if (video && video->Receive(message.data())) {
+        const int limit = video->downlink().limit;
+        """ + apply + """(video->tcp() ? 0 : remote_desktop::kLegacyVideoMinBps,
+            limit ? std::optional<int>(limit) : std::nullopt);
+      }
+    }
+    return;
+  }
+  if (message.has_type()) {""")
+    if "--mac" in sys.argv:
+        peer = replace(peer, "  host_capabilities_.append(remote_desktop::kChatCapability);",
+                       """  if (remote_desktop::HostVideo::FeedbackEnabled()) {
+    host_capabilities_.append(remote_desktop::kFeedbackCapability).append(" ");
+    if (remote_desktop::HostVideo::QualityEnabled() && remote_desktop::ViewportEncodingEnabled())
+      host_capabilities_.append(remote_desktop::kQualityCapability).append(" ");
+  }
+  host_capabilities_.append(remote_desktop::kChatCapability);""")
+        peer = replace(peer, "        const int limit = video->downlink().limit;", """
+        auto* mac = static_cast<protocol::MacViewportConnection*>(connection_.get());
+        mac->ApplyDeviceTuning(video->tuning());
+        if (HasCapability(capabilities_, remote_desktop::kFeedbackCapability) &&
+            HasCapability(capabilities_, remote_desktop::kQualityCapability)) {
+          protocol::ExtensionMessage reply;
+          reply.set_type(remote_desktop::kQualityCapability);
+          reply.set_data(std::to_string(video->downlink().generation) +
+                         (video->write() ? ",1" : ",0"));
+          connection_->client_stub()->DeliverHostMessage(reply);
+        }
+        const int limit = video->downlink().limit;""")
+        peer = replace(peer, "  if (message.has_type()) {", """  if (message.type() == remote_desktop::kFeedbackCapability ||
+      message.type() == remote_desktop::kQualityCapability) {
+    if (channels_connected_ && connection_ &&
+        HasCapability(capabilities_, remote_desktop::kRouteCapability) &&
+        HasCapability(capabilities_, remote_desktop::kFeedbackCapability)) {
+      auto* video = remote_desktop::HostVideo::Find(connection_->peer_connection_controls());
+      const bool modes = HasCapability(capabilities_, remote_desktop::kQualityCapability);
+      const bool selection = message.type() == remote_desktop::kQualityCapability;
+      if (video && (selection ? modes && video->ReceiveQuality(message.data())
+                              : video->ReceiveFeedback(message.data(), modes)) &&
+          video->write())
+        static_cast<protocol::MacViewportConnection*>(connection_.get())->ApplyDeviceTuning(video->tuning());
+    }
+    return;
+  }
+  if (message.has_type()) {""")
+    peer = replace(peer, "  // Boost the framerate when we see input",
+                   "  ++remote_desktop::refinement_epoch;\n  // Boost the framerate when we see input")
     peer_out.write_text(peer, encoding="utf-8")
 
 

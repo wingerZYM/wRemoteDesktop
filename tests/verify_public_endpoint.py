@@ -4,12 +4,12 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from signaling_fixture import bad_profile, post
+from signaling_fixture import windows_client, bad_profile, post
 from verify_signaling import host, rejected
 
 
 def reject_host(bin_dir, profile, expected):
-    run = subprocess.run([bin_dir / "wRDHost.exe", "--desktop-session",
+    run = subprocess.run([windows_client(bin_dir, "host"), "--role=host", "--desktop-session",
                           f"--signaling-config={profile}"], input=b"", capture_output=True,
                          timeout=25)
     assert run.returncode != 0 and run.stdout.strip() == expected.encode(), run.stdout

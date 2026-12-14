@@ -6,7 +6,8 @@
 #include <cstdlib>
 #include <string>
 
-#include "remote_desktop/app/mac/viewer_app.h"
+#include "remote_desktop/app/mac/launcher.h"
+#include "remote_desktop/tests/mac_launcher_controls.h"
 
 // The test owns its AppKit window. Run one scenario per launch; the GUI can be
 // exercised from SSH without sending input to another application.
@@ -108,7 +109,7 @@ void Exercise(NSString* code,
       if (!window) {
         return;
       }
-      for (NSView* view in window.contentView.subviews) {
+      for (NSView* view in VisibleControls(window.contentView)) {
         if ([view isKindOfClass:NSButton.class]) {
           button = (NSButton*)view;
         }
@@ -116,7 +117,7 @@ void Exercise(NSString* code,
           NSTextField* text = (NSTextField*)view;
           if (text.editable) {
             field = text;
-          } else {
+          } else if ([text.identifier isEqual:@"viewer-status"]) {
             status = text;
           }
         }
@@ -159,6 +160,10 @@ void Exercise(NSString* code,
       stop_started = NSProcessInfo.processInfo.systemUptime;
       Require(stop_started - start_time >= 59, @"early startup timeout");
     }
+    if (slow) {
+      Require(![status.stringValue isEqual:@(Tr(Id::kAwaitingConsent))],
+              @"accepted progress after the startup deadline");
+    }
     if (!stopping && !failure) {
       bool frame = [expected isEqual:@"FIRST_FRAME"];
       if (frame ? ![status.stringValue hasPrefix:@(loc::Message(Id::kFirstFrame).Render().c_str())]
@@ -192,7 +197,8 @@ void Exercise(NSString* code,
         failure ? expected
                  : (connected ? @(Tr(Id::kDisconnected)) : @(Tr(Id::kCanceled)));
     Require(button.enabled == !connected && [status.stringValue isEqual:result],
-            @"wrong end reason");
+            [NSString stringWithFormat:@"expected %@, got %@ (button enabled %d)",
+                                       result, status.stringValue, button.enabled]);
     if (slow) {
       const auto elapsed = NSProcessInfo.processInfo.systemUptime - stop_started;
       Require(stop_started > 0 && elapsed >= 7.8 && elapsed < 20, @"expected the 8-second SIGKILL timer");
@@ -215,7 +221,8 @@ void Exercise(NSString* code,
 int main(int argc, char** argv) {
   @autoreleasepool {
     if ([NSProcessInfo.processInfo.arguments
-            containsObject:@"--viewer-session"]) {
+            containsObject:@"--desktop-session"]) {
+      CHECK([NSProcessInfo.processInfo.arguments containsObject:@"--role=viewer"]);
       // In a live test, the release executable receives the launcher's
       // original pipes, arguments and SIGTERM through the same process ID.
       if (char* release = std::getenv("WRD_TEST_VIEWER_EXECUTABLE")) {
@@ -257,6 +264,6 @@ int main(int argc, char** argv) {
     Exercise(code, spec[1],
              [scenario isEqual:@"connected"] || [scenario isEqual:@"frame"],
              [scenario isEqual:@"slow"] || [scenario isEqual:@"declined"] || [scenario isEqual:@"missing-config"], real);
-    return remote_desktop::RunMacViewer(argc, argv);
+    return remote_desktop::RunMacDesktop(argc, argv, remote_desktop::MacRole::kViewer);
   }
 }

@@ -1,8 +1,6 @@
 #include <cstdio>
 #include <string>
-
-#include "remote_desktop/app/l10n/language.h"
-#include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
+#include <string_view>
 
 #include "base/at_exit.h"
 #include "base/check.h"
@@ -10,13 +8,17 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "build/build_config.h"
+#include "remote_desktop/app/l10n/language.h"
 #include "remote_desktop/viewer/viewer_window.h"
 #include "remoting/proto/control.pb.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
 #include "viewer_client.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
+
+#include "remote_desktop/viewer/win/quality_menu.h"
 #else
 #include <gtk/gtk.h>
 #endif
@@ -28,15 +30,35 @@ void ChooseOtherDisplay() {
   CHECK(window);
   HMENU menu = GetSubMenu(GetMenu(window), 0);
   wchar_t text[64]{};
-  GetMenuStringW(GetMenu(window), 1, text, 64, MF_BYPOSITION);
+  auto bar = GetMenu(window);
+  remote_desktop::QualityMenu quality;
+  const int initial = GetMenuItemCount(bar);
+  quality.Refresh(window, false);
+  CHECK(GetMenuItemCount(bar) == initial);
+  quality.Refresh(window, true);
+  CHECK(GetMenuItemCount(bar) == initial + 1);
+  auto modes = GetSubMenu(bar, 2);
+  CHECK(modes && GetMenuItemCount(modes) == 4);
+  for (UINT i = 0; i < 4; ++i) {
+    CHECK(quality.Handle(GetMenuItemID(modes, i)));
+    CHECK(static_cast<UINT>(quality.selected()) == i);
+    CHECK(GetMenuState(modes, i, MF_BYPOSITION) & MF_CHECKED);
+  }
+  quality.Refresh(window, true, true);
+  CHECK(quality.selected() == remote_desktop::Quality::kNative);
+  quality.Refresh(window, false);
+  CHECK(GetMenuItemCount(bar) == initial);
+  CHECK(quality.selected() == remote_desktop::Quality::kAuto);
+  std::puts("PASS four quality modes, language refresh and legacy menu");
+  GetMenuStringW(bar, 703, text, 64, MF_BYCOMMAND);
   CHECK(std::wstring(text) == L"640 × 480");
   CHECK(GetMenuItemCount(menu) == 2);
   CHECK(GetMenuState(menu, 1, MF_BYPOSITION) & MF_CHECKED);
   SendMessageW(window, WM_COMMAND, GetMenuItemID(menu, 0), 0);
-  HMENU bar = GetMenu(window);
   const int last = GetMenuItemCount(bar) - 1;
   GetMenuStringW(bar, last, text, 64, MF_BYPOSITION);
-  CHECK(std::wstring(text) == remote_desktop::l10n::Wide(remote_desktop::l10n::Id::kDisconnect));
+  CHECK(std::wstring(text) ==
+        remote_desktop::l10n::Wide(remote_desktop::l10n::Id::kDisconnect));
   SendMessageW(window, WM_COMMAND, GetMenuItemID(bar, last), 0);
 }
 #else
@@ -46,6 +68,22 @@ GtkWidget* Child(GtkWidget* parent, unsigned index) {
   g_list_free(children);
   CHECK(item);
   return item;
+}
+
+GtkMenuItem* MenuItem(GtkWidget* bar, std::string_view label) {
+  GList* entries = gtk_container_get_children(GTK_CONTAINER(bar));
+  GtkMenuItem* found = nullptr;
+  for (auto* entry = entries; entry; entry = entry->next) {
+    auto* item = GTK_MENU_ITEM(entry->data);
+    const char* name = gtk_menu_item_get_label(item);
+    if (name && name == label) {
+      found = item;
+      break;
+    }
+  }
+  g_list_free(entries);
+  CHECK(found);
+  return found;
 }
 
 void ChooseOtherDisplay() {
@@ -60,14 +98,13 @@ void ChooseOtherDisplay() {
   }
   g_list_free(windows);
   CHECK(bar);
-  CHECK(std::string(gtk_menu_item_get_label(GTK_MENU_ITEM(Child(bar, 1)))) == "640 × 480");
-  auto* menu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(Child(bar, 0)));
+  using remote_desktop::l10n::Id;
+  using remote_desktop::l10n::Tr;
+  CHECK(!gtk_widget_get_sensitive(GTK_WIDGET(MenuItem(bar, "640 × 480"))));
+  auto* menu = gtk_menu_item_get_submenu(MenuItem(bar, Tr(Id::kDisplay)));
   CHECK(gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(Child(menu, 1))));
   gtk_menu_item_activate(GTK_MENU_ITEM(Child(menu, 0)));
-  auto* disconnect = GTK_MENU_ITEM(Child(bar, 4));
-  CHECK(std::string(gtk_menu_item_get_label(disconnect)) ==
-        remote_desktop::l10n::Tr(remote_desktop::l10n::Id::kDisconnect));
-  gtk_menu_item_activate(disconnect);
+  gtk_menu_item_activate(MenuItem(bar, Tr(Id::kDisconnect)));
 }
 #endif
 
@@ -77,8 +114,9 @@ void Verify() {
       base::BindRepeating([](bool* flag) { *flag = true; }, &ended), false);
   remoting::RemotingClient client(base::DoNothing(), window.get(), nullptr);
   CHECK(window->Open(&client));
-  client.SetDisplayChangedCallback(base::BindRepeating(
-      &remote_desktop::ViewerWindow::OnDisplayChanged, base::Unretained(window.get())));
+  client.SetDisplayChangedCallback(
+      base::BindRepeating(&remote_desktop::ViewerWindow::OnDisplayChanged,
+                          base::Unretained(window.get())));
   remoting::protocol::VideoLayout layout;
   layout.set_primary_screen_id(88);
   for (auto id : {17, 88}) {
@@ -96,7 +134,8 @@ void Verify() {
   ChooseOtherDisplay();
   CHECK(ended);
   window->Pump();
-  CHECK(client.displays().selected() == 17 && client.displays().stream() == "17");
+  CHECK(client.displays().selected() == 17 &&
+        client.displays().stream() == "17");
   layout.mutable_video_track()->DeleteSubrange(0, 1);
   stub.SetVideoLayout(layout);
   window->Pump();
@@ -107,6 +146,7 @@ void Verify() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setbuf(stdout, nullptr);
   base::AtExitManager exit;
   base::CommandLine::Init(argc, argv);
 #if BUILDFLAG(IS_WIN)
@@ -121,5 +161,6 @@ int main(int argc, char** argv) {
   CHECK(SetThreadDesktop(original));
   CHECK(CloseDesktop(desktop));
 #endif
-  std::puts("PASS native display menu, checked primary, select secondary and unplug");
+  std::puts(
+      "PASS native display menu, checked primary, select secondary and unplug");
 }

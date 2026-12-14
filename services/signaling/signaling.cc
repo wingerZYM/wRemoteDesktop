@@ -474,6 +474,7 @@ struct SignalingServer::State {
             stun->add_urls(url);
         }
         auto* relay = out.add_servers();
+        relay->set_max_rate_kbps(turn.max_rate_kbps);
         for (const auto& url : turn.relay_urls)
           relay->add_urls(url);
         // coturn TURN REST credentials use expiry:identity and Base64(HMAC-SHA1).

@@ -8,9 +8,9 @@
 
 | 目标 | 依赖与产物 |
 | --- | --- |
-| `linux-x64` | Chromium 的 Linux 工具链、sysroot、GTK 3、GStreamer 核心与 Plugins Base 开发头文件。在 Debian/Ubuntu 中，两个开发包为 `libgstreamer1.0-dev`、`libgstreamer-plugins-base1.0-dev`。生成含两个可执行文件的 tar.gz。 |
-| `win-x64` | 匹配该标签的 Windows 工具链和 SDK。Chromium 138 工具链的 Windows SDK 版本为 10.0.26100.0。生成含两个 EXE 的 ZIP。 |
-| `mac-arm64`、`mac-x64` | 原生构建使用 Xcode。Linux 交叉构建需自行准备 macOS 15.4 SDK、匹配的 Darwin 链接工具和 Clang 运行库，以及 PATH 中的 `rcodesign`。每种架构各生成一个包含两个应用的 tar.gz。 |
+| `linux-x64` | Chromium 的 Linux 工具链、sysroot、GTK 3、GStreamer 核心与 Plugins Base 开发头文件。在 Debian/Ubuntu 中，两个开发包为 `libgstreamer1.0-dev`、`libgstreamer-plugins-base1.0-dev`。构建目标为 `wRemoteDesktop`。tar.gz 内只有 `wRemoteDesktop` 和 `LICENSE`，无需另附 ICU 数据。 |
+| `win-x64` | 匹配该标签的 Windows 工具链和 SDK。Chromium 138 工具链的 Windows SDK 版本为 10.0.26100.0。ZIP 包内的 `wRemoteDesktop.exe` 同时提供获取协助和帮助他人两个入口。 |
+| `mac-arm64`、`mac-x64` | 原生构建使用 Xcode。Linux 交叉构建需自行准备 macOS 15.4 SDK、匹配的 Darwin 链接工具和 Clang 运行库，以及 PATH 中的 `rcodesign`。每种架构各生成一个 tar.gz，内含 `wRemoteDesktop.app` 和 `LICENSE`。 |
 
 ## 构建客户端
 
@@ -30,13 +30,13 @@ python3 remote_desktop/tools/build.py --src-root . \
 
 - 需要为交叉 Apple 工具链提供额外 GN 参数时，追加 `--mac-toolchain-args /path/to/mac-toolchain.gn`。Linux 交叉构建使用 `use_system_xcode=false`。
 - GStreamer 头文件位于自备 SDK 时，可追加 `--gstreamer-include-dir /path/to/include/gstreamer-1.0`。该参数只适用于包含 `linux-x64` 的构建。
-- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-1.3.1-138-win-x64.zip`。Host、Viewer 和信令共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
+- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-2.3.6-138-linux-x64.tar.gz`。统一客户端和独立信令服务共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
 
-macOS 打包会对整个 `.app` 做 ad-hoc 签名，任一签名失败即停止本批归档。在 Mac 上可在解压目录验证两个应用。面向普通用户分发时，另行完成 Developer ID 签名和公证。
+macOS 打包会对整个 `.app` 做 ad-hoc 签名，任一签名失败即停止本批归档。在 Mac 上解压后可验证签名并检查版本。面向普通用户分发时，另行完成 Developer ID 签名和公证。
 
 ```sh
-codesign --verify --deep --strict --verbose=2 wRDHost.app
-codesign --verify --deep --strict --verbose=2 wRDViewer.app
+codesign --verify --deep --strict --verbose=2 wRemoteDesktop.app
+./wRemoteDesktop.app/Contents/MacOS/wRemoteDesktop --version
 ```
 
 ## 单独构建信令服务
@@ -62,7 +62,9 @@ python3 -B remote_desktop/tests/verify_linux_signaling.py out/wrd-signaling/wRDS
 python3 -B remote_desktop/tests/verify_signaling_capacity.py
 ```
 
-桌面回归按目标系统执行。Windows 启动器、Linux X11/Wayland 共享和 macOS 首帧分别有[Windows 脚本](../tests/verify_windows_viewer_disconnect.py)、[Linux 脚本](../tests/verify_linux_host.py)和 [Mac 脚本](../tests/verify_mac_first_frame.py)。用各脚本的 `--help` 查看需提供的两端程序、服务地址及测试主机。共享和文件确认保留实际用户操作。跨基线发布的验收范围见[发布路线](release-roadmap.md)。
+从客户端归档解压后，在仓库根运行 `python3 tests/verify_product_version.py --bin /path/to/extracted --client-only`。Windows 使用 `python`。每包只有一个客户端程序，两个角色共用版本。信令另行构建和验收。
+
+从同一应用首页分别发起和接收协助。参见 [Windows 统一入口](../tests/verify_windows_unified.py)、[Linux 隔离桌面](../tests/verify_linux_unified.py)、[Mac 启动器](../tests/verify_mac_host_launcher.py)和[实机会话验收](testing.md#实机会话)。真实桌面保留本机共享授权和文件接收确认。
 
 | 代码入口 | 职责 |
 | --- | --- |

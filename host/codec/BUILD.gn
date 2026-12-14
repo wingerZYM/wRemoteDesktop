@@ -1,8 +1,34 @@
+import("//media/gpu/args.gni")
+
 assert(is_mac || is_win || is_linux)
 
 source_set("platform_api") {
   sources = [ "encoder.h" ]
-  public_deps = [ "//remoting/codec:encoder" ]
+  public_deps = [
+    "//base",
+    "//remoting/codec:encoder",
+  ]
+}
+
+source_set("vea") {
+  sources = [ "vea_encoder.cc" ]
+  configs += [ "//skia:skia_config" ]
+  deps = [
+    ":platform_api",
+    "//base",
+    "//gpu/config",
+    "//media",
+    "//media/mojo/services",
+    "//remote_desktop/shared:runtime",
+    "//remoting/codec:encoder",
+    "//third_party/libyuv",
+    "//third_party/webrtc_overrides:webrtc_component",
+  ]
+  if (is_linux && use_vaapi) {
+    defines = [ "WRD_VEA_VAAPI" ]
+    configs += [ "//build/config/linux/libva" ]
+    deps += [ "//media/gpu/vaapi:common" ]
+  }
 }
 
 action("prepare") {
@@ -10,10 +36,16 @@ action("prepare") {
   inputs = [
     "//remoting/protocol/webrtc_video_encoder_factory.cc",
     "//remoting/protocol/webrtc_video_encoder_wrapper.cc",
+    "//remoting/protocol/webrtc_video_encoder_wrapper.h",
+    "//remoting/codec/webrtc_video_encoder_av1.h",
+    "//remoting/codec/webrtc_video_encoder_av1.cc",
   ]
   outputs = [
     "$target_gen_dir/factory.cc",
     "$target_gen_dir/wrapper.cc",
+    "$target_gen_dir/wrapper.h",
+    "$target_gen_dir/desktop_av1.h",
+    "$target_gen_dir/desktop_av1.cc",
   ]
   args = rebase_path(inputs + [ target_gen_dir ], root_build_dir)
 }
@@ -22,12 +54,16 @@ source_set("encoders") {
   sources = [
     "$target_gen_dir/factory.cc",
     "$target_gen_dir/wrapper.cc",
+    "$target_gen_dir/wrapper.h",
+    "$target_gen_dir/desktop_av1.h",
+    "$target_gen_dir/desktop_av1.cc",
     "encoder.cc",
   ]
   public_deps = [ ":platform_api" ]
   defines = [ "USE_H264_ENCODER" ]
   deps = [
     ":prepare",
+    ":vea",
     "//base",
     "//remote_desktop/shared:runtime",
     "//remoting/base",
@@ -53,7 +89,5 @@ source_set("encoders") {
     ]
   } else if (is_linux) {
     deps += [ "//remote_desktop/host/linux/vaapi" ]
-  } else {
-    deps += [ "//remote_desktop/host/win/h264:accelerator" ]
   }
 }

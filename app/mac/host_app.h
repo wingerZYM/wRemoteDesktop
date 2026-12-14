@@ -1,5 +1,11 @@
 #pragma once
 
+@class NSWindow;
+
 namespace remote_desktop {
-int RunMacHost(int argc, char** argv);
-}
+
+int RunMacHostSession();
+int PrintMacPermissions();
+void ShowMacPermissions(NSWindow* window, void (^recheck)());
+
+}  // namespace remote_desktop

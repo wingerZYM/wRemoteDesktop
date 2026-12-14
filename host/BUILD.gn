@@ -39,11 +39,18 @@ source_set("session_files") {
   sources = [
     "session_files.cc",
     "session_files.h",
+    "win/wasapi_audio.cc",
+    "system_audio.cc",
+    "system_audio.h",
     "win/host_window.cc",
     "win/host_window.h",
     "host.h",
   ]
   deps = [
+    "//remoting/host:common",
+    "//remoting/host:platform_interfaces",
+    "//remoting/proto",
+    "//remoting/protocol",
     "//base",
     "//remote_desktop/shared:runtime",
     "//remote_desktop/shared:upload",
@@ -59,7 +66,6 @@ source_set("host_core") {
     "$target_gen_dir/continue_prompt.cc",
     "$target_gen_dir/support_host.cc",
     "$target_gen_dir/support_peer.cc",
-    "$target_gen_dir/host_ftl_signal_strategy.cc",
     "$target_gen_dir/host_desktop_environment.cc",
     "//remoting/host/it2me/it2me_confirmation_dialog.h",
     "//remoting/host/it2me/it2me_confirmation_dialog_proxy.cc",

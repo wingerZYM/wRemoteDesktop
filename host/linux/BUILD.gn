@@ -38,6 +38,8 @@ action("prepare_lifetime") {
 source_set("host_core") {
   configs += [ "//remoting/build/config:version" ]
   sources = [
+    "../system_audio.cc",
+    "../posix/loopback_audio.cc",
     "../consent_dialog.cc",
     "../consent_dialog.h",
     "../sharing_indicator.h",
@@ -75,6 +77,8 @@ source_set("host_core") {
     "host_platform.h",
   ]
   sources += get_target_outputs(":prepare_lifetime")
+  # The Viewer generator adds its send-drain hook to this Host copy.
+  sources -= [ "$target_gen_dir/host_ftl_signal_strategy.cc" ]
   sources += get_target_outputs(":prepare_continue_prompt")
   sources += get_target_outputs(":prepare_sharing_indicator")
   configs += [ "//remote_desktop:gtk3" ]
@@ -85,6 +89,7 @@ source_set("host_core") {
         rebase_path("$root_gen_dir/remoting/resources", root_build_dir) ]
   deps = [
     "//remote_desktop/app/l10n",
+    "//remote_desktop/shared:session_audio_manager",
     ":prepare_lifetime",
     ":prepare_continue_prompt",
     ":prepare_sharing_indicator",
@@ -127,6 +132,7 @@ source_set("host_core") {
     "//ui/gfx/x",
   ]
   if (wrd_linux_hardware_encoding) {
+    defines = [ "WRD_LINUX_HARDWARE_ENCODING" ]
     deps += [ "//remote_desktop/host/codec:encoders" ]
   }
 }

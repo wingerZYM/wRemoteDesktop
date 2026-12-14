@@ -17,8 +17,8 @@ from verify_mac_host import wait_ready
 
 
 @contextmanager
-def launcher(exe, profile, *, env=None):
-    proc = subprocess.Popen([exe, "--signaling-config=" + str(profile)], env=env)
+def launcher(exe, profile, *, role="viewer", env=None):
+    proc = subprocess.Popen([exe, "--role=" + role, "--signaling-config=" + str(profile)], env=env)
     try:
         hwnd = wait(lambda: window(proc), "Launcher did not open")
         yield hwnd
@@ -63,9 +63,9 @@ def verify(args):
         options = ("--listen-address=" + args.address, "--advertise-host=" + args.address) if args.package else ()
         profile = stack.enter_context(broker(args.signaling_bin, state, options=options))
         if args.package:
-            command, binary = stack.enter_context(staged_mac_app(args, "wRDHost"))
+            command, binary = stack.enter_context(staged_mac_app(args))
             subprocess.run(command("cat > signaling.conf"), input=profile.read_bytes(), check=True)
-            host = subprocess.Popen(command("exec " + binary + " --desktop-session"), stdin=subprocess.PIPE,
+            host = subprocess.Popen(command("exec " + binary + " --desktop-session --role=host"), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             def stop():
                 host.stdin.close()
@@ -87,7 +87,7 @@ def verify(args):
             threading.Thread(target=read, daemon=True).start()
             code = wait_ready(host, events)
         else:
-            local = stack.enter_context(launcher(args.host, profile))
+            local = stack.enter_context(launcher(args.host, profile, role="host"))
             code = wait(lambda: support_code(local), "Windows Host did not publish a code")
         viewer = stack.enter_context(launcher(args.viewer, profile))
         enter(viewer, code)
@@ -102,7 +102,7 @@ def verify(args):
                 pid = wintypes.DWORD()
                 user.GetWindowThreadProcessId(local, byref(pid))
                 def prompt():
-                    return next((w for child in child_pids(pid.value, "wRDHost.exe")
+                    return next((w for child in child_pids(pid.value, args.host.name)
                                  if (w := consent_window(child))), None)
                 dialog = wait(prompt, "Missing native Windows confirmation")
                 if not user.PostMessageW(dialog, 0x0400 + 102, 7, 0):

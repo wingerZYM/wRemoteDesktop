@@ -4,11 +4,11 @@ from pathlib import Path
 import subprocess
 import time
 
-from verify_apps import click, enter, user, value, wait, window
+from verify_apps import click, enter, read_text, user, value, video_window, wait, window
 
 
 def exercise(executable, check_timeout):
-    process = subprocess.Popen([executable])
+    process = subprocess.Popen([executable, "--role=viewer"])
     hwnd = None
     try:
         hwnd = wait(lambda: window(process), "missing Win32 launcher")
@@ -22,7 +22,7 @@ def exercise(executable, check_timeout):
 
         def start(code):
             assert window(process) == hwnd, "launcher replaced"
-            expect(2102, "连接", "Connect")
+            expect(2102, "连接对方", "Connect")
             enter(hwnd, code)
             click(hwnd, 2102)
 
@@ -48,13 +48,22 @@ def exercise(executable, check_timeout):
         stop(False)
         start("333333333333")
         expect(2105, "对方已拒绝共享。", "The other person declined to share.")
-        expect(2102, "连接", "Connect")
+        expect(2102, "连接对方", "Connect")
         assert value(hwnd, 2101) == "333333333333"
         for code, size in (("222222222222", "640x480"), ("444444444444", "1280x720")):
             start(code)
             expect(2105, f"已显示远程桌面 {size}", f"Remote desktop displayed at {size}")
             assert value(hwnd, 2101) == ""
+            wait(lambda: value(hwnd, 2143), "missing session duration")
+            desktop = wait(lambda: video_window(process.pid, executable.name), "missing fixture window")
+            assert user.IsWindowEnabled(user.GetDlgItem(hwnd, 2144))
+            chat = user.GetDlgItem(hwnd, 2145)
+            assert bool(user.IsWindowEnabled(chat)) == (code == "222222222222")
+            if user.IsWindowEnabled(chat):
+                click(hwnd, 2145)
+                wait(lambda: read_text(desktop) == "Chat requested", "chat command went to the wrong child")
             stop(True)
+            assert not user.IsWindowVisible(chat)
         print("PASS: input, cancel, decline, two frames and disconnects in one HWND",
               flush=True)
 

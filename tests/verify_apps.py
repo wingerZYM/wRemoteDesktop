@@ -8,7 +8,7 @@ import subprocess
 import time
 from tempfile import TemporaryDirectory
 
-from signaling_fixture import broker, make_full_invitation, post
+from signaling_fixture import windows_client, broker, make_full_invitation, post
 from verify_product_version import product_version
 
 user = ctypes.WinDLL("user32", use_last_error=True)
@@ -115,8 +115,8 @@ def child_pids(parent_pid, executable):
     return children
 
 
-def video_window(parent_pid):
-    children = child_pids(parent_pid, "wRDViewer.exe")
+def video_window(parent_pid, executable="wRemoteDesktop.exe"):
+    children = child_pids(parent_pid, executable) or child_pids(parent_pid, "wRDViewer.exe")
     windows = []
     @callback
     def visit(hwnd, unused):
@@ -179,28 +179,33 @@ def check_admin_button(host, viewer):
     assert button and not user.GetDlgItem(viewer, 2106), "Host-only administrator button missing or misplaced"
     elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
     assert bool(user.IsWindowEnabled(button)) == (not elevated)
-    assert read_text(button).removesuffix("…") == ("完全控制已授权" if elevated else "授权完全控制")
+    labels = ("完全控制已授权", "Full control granted") if elevated else ("授权完全控制", "Grant full control")
+    assert read_text(button).removesuffix("…") in labels
 
 
 def verify(bin_dir, profile, share, full_invitation=False, startup_only=False):
     apps = []
     target = None
     try:
-        for name in ("wRDHost.exe", "wRDViewer.exe"):
-            apps.append(subprocess.Popen([bin_dir/name, f"--signaling-config={profile}"]))
+        for role in ("host", "viewer"):
+            apps.append(subprocess.Popen([windows_client(bin_dir, role), "--role=" + role, f"--signaling-config={profile}"]))
         host, viewer = [wait(lambda p=p: window(p), "window missing") for p in apps]
         version = product_version()
         host_title = read_text(host)
         title_pattern = rf"远程桌面 · 被控端 v{re.escape(version)} \([1-9][0-9]*\)"
-        assert re.fullmatch(title_pattern, host_title), host_title
-        assert read_text(viewer) == host_title.replace("被控端", "控制端")
+        if (bin_dir / "wRemoteDesktop.exe").is_file():
+            assert host_title in ("wRemoteDesktop · 获取协助", "wRemoteDesktop · Get help")
+            assert read_text(viewer) == "wRemoteDesktop"
+        else:
+            assert re.fullmatch(title_pattern, host_title), host_title
+            assert read_text(viewer) == host_title.replace("被控端", "控制端")
         first = wait(lambda: support_code(host), "Host did not display a code")
         if user.GetDlgItem(host, 2114):
             # The settings control belongs in the draggable header above the
             # code. A second system menu row would change the design again.
             user.GetMenu.argtypes = [win.HWND]
             assert not user.GetMenu(host)
-            assert value(host, 2114) == "设置"
+            assert value(host, 2114) in ("菜单", "Menu", "设置", "Settings")
             rect = win.RECT()
             assert user.GetWindowRect(user.GetDlgItem(host, 2114), ctypes.byref(rect))
             point = win.POINT(0, (rect.top + rect.bottom) // 2)

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from signaling_fixture import broker, post
+from signaling_fixture import windows_client, broker, post
 from verify_apps import callback, child_pids, click, enter, support_code, user, value, video_window, wait
 from verify_host_disconnect import consent_window
 from verify_viewer_status import launcher
@@ -28,17 +28,17 @@ def sharing_bar(pid):
 
 def check_chat_failure(executable, profile):
     env = dict(os.environ, WRD_TEST_HOST_CHAT_FAILURE="1")
-    with launcher(executable, profile, env=env) as host:
+    with launcher(executable, profile, role="host", env=env) as host:
         wait(lambda: value(host, 2105) in ("会话未能建立，请重新生成协助码。", "Could not connect. Get a new code."),
              "Host did not report the test failure")
-        assert value(host, 2108) in ("发送文件给对方…", "Send a file…"), "Stale unread badge"
+        assert value(host, 2108) in ("会话沟通", "Chat"), "Stale unread badge"
         assert not user.IsWindowEnabled(user.GetDlgItem(host, 2108))
         assert child_pids(owner(host), executable.name), "Session exited before checking the badge"
         print("PASS Host failure clears the unread badge before the child exits", flush=True)
 
 
 def startup_timeout(executable, profile):
-    with launcher(executable, profile) as host:
+    with launcher(executable, profile, role="host") as host:
         start = time.monotonic()
         assert value(host, 2105) in ("正在获取协助码…", "Getting a code…")
         pid = owner(host)
@@ -59,7 +59,8 @@ def startup_timeout(executable, profile):
 
 def verify(folder, profile, mode):
     with ExitStack() as stack:
-        host = stack.enter_context(launcher(folder / "wRDHost.exe", profile))
+        host_bin = windows_client(folder, "host")
+        host = stack.enter_context(launcher(host_bin, profile, role="host"))
         first = wait(lambda: support_code(host), "Host did not publish its initial code")
 
         def replaced(old, seconds=35):
@@ -79,12 +80,12 @@ def verify(folder, profile, mode):
         click(host, 2103)
         second = replaced(first)
         print("PASS initial code, manual renewal and old lease revoked", flush=True)
-        viewer = stack.enter_context(launcher(folder / "wRDViewer.exe", profile))
+        viewer = stack.enter_context(launcher(windows_client(folder, "viewer"), profile))
         enter(viewer, second)
         click(viewer, 2102)
         wait(lambda: value(viewer, 2105) in ("等待对方确认共享。", "Waiting for the other person to allow sharing."),
              "Viewer did not reach the consent dialog")
-        pid, = child_pids(owner(host), "wRDHost.exe")
+        pid, = child_pids(owner(host), host_bin.name)
         wait(lambda: consent_window(pid), "Missing native consent window")
         wait(lambda: not value(host, 2101) and not user.IsWindowEnabled(user.GetDlgItem(host, 2103)),
              "Host did not clear the claimed code and disable renewal")
@@ -94,7 +95,7 @@ def verify(folder, profile, mode):
                 text = value(viewer, 2105)
                 if text.startswith(("已显示远程桌面 ", "Remote desktop displayed at ")):
                     return text
-                if value(viewer, 2102) in ("连接", "Connect"):
+                if value(viewer, 2102) in ("连接", "连接对方", "Connect"):
                     raise RuntimeError(text)
             first_frame = wait(frame, "Missing first frame", 80)
             wait(lambda: video_window(owner(viewer)), "Missing Viewer video window")
@@ -103,8 +104,8 @@ def verify(folder, profile, mode):
         else:
             click(viewer, 2102)
         replaced(second, 180 if mode == "share" else 35)
-        wait(lambda: pid not in child_pids(owner(host), "wRDHost.exe"), "Old child still running")
-        wait(lambda: value(viewer, 2102) in ("连接", "Connect"), "Viewer did not disconnect")
+        wait(lambda: pid not in child_pids(owner(host), host_bin.name), "Old child still running")
+        wait(lambda: value(viewer, 2102) in ("连接", "连接对方", "Connect"), "Viewer did not disconnect")
         print("PASS session ended, original Host window renewed automatically and old code was revoked",
               flush=True)
 

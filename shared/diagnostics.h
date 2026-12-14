@@ -1,0 +1,114 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/files/file_path.h"
+#include "base/time/time.h"
+#include "remote_desktop/shared/video_sample.h"
+
+namespace remote_desktop {
+struct VideoFeedback;
+struct VideoTuning;
+struct HostLoad;
+}
+
+namespace remote_desktop::diagnostics {
+
+// This is an allowlisted event store, not a collector of Chromium debug logs.
+// Never pass invitations, SDP, file names, clipboard or chat text into it.
+struct Event {
+  double unix_ms;
+  std::string name;
+};
+struct VideoRecord {
+  double unix_ms;
+  std::string json;
+};
+struct Snapshot {
+  Snapshot();
+  ~Snapshot();
+  Snapshot(const Snapshot&);
+  Snapshot& operator=(const Snapshot&);
+  Snapshot(Snapshot&&) noexcept;
+  Snapshot& operator=(Snapshot&&) noexcept;
+  bool host = false;
+  bool has_session = false;
+  bool ended = false;
+  double started_ms = 0;
+  double captured_ms = 0;
+  std::map<std::string, std::string> fields;
+  std::vector<Event> events;
+  std::deque<VideoRecord> video_samples;
+};
+struct Bundle {
+  Bundle();
+  ~Bundle();
+  Bundle(const Bundle&);
+  Bundle& operator=(const Bundle&);
+  Bundle(Bundle&&) noexcept;
+  Bundle& operator=(Bundle&&) noexcept;
+  std::map<std::string, std::string> files;
+  std::string Preview() const;
+};
+
+void SetRole(bool host);
+void Begin(bool host);
+void End(bool success);
+void Observe(std::string_view status);
+// IPC snapshots contain only metrics. Lifecycle events still use the existing
+// launcher pipe, scoped to its attempt, and cannot be overwritten by a peer.
+bool Import(std::string_view line);
+std::string WireSnapshot();
+std::string PeerSnapshot();
+bool ImportPeer(std::string_view message);
+Snapshot Read();
+void VideoViewportSample(int desktop_w,
+                         int desktop_h,
+                         int viewer_w,
+                         int viewer_h,
+                         double scale_ms);
+void WebrtcVideoRate(uint32_t target_bps, uint32_t adjusted_bps);
+void VideoToolboxRate(int applied_bps);
+void ReceivedFrame(int width, int height);
+void PaintedFrame(std::string_view renderer, uint64_t serial);
+void EncodedFrame(size_t bytes,
+                  int width,
+                  int height,
+                  bool key_frame = false,
+                  bool stream_changed = false);
+void EncoderRequest(int bps);
+EncodedTotals ReadEncodedTotals();
+// Returns a local, allowlisted replay record. Empty on a stale sample.
+std::string RecordVideoInterval(const VideoReading& reading,
+                                const std::optional<VideoInterval>& interval);
+void DeviceFeedback(const VideoFeedback& feedback, const VideoTuning& tuning,
+                    std::string_view reason, const HostLoad& load);
+void ClearAdaptation();
+void ClearFeedback();
+void Adaptation(std::string_view reason,
+                bool write,
+                uint32_t epoch,
+                int hard,
+                int proposed,
+                int applied,
+                bool ok,
+                int baseline,
+                int excess,
+                int retry,
+                bool encoder_moving,
+                bool capture_moving,
+                uint64_t refined);
+void VideoTiming(int bytes, double rtt_ms, double capture_ms, double encode_ms);
+
+// All files are constructed from one frozen snapshot. No raw log or arbitrary
+// file inclusion exists. SaveZip replaces its destination only after success.
+Bundle MakeBundle(const Snapshot&, bool include_session, bool include_events);
+bool SaveZip(const Bundle&, const base::FilePath& destination);
+std::string VersionInfo(bool host);
+
+}  // namespace remote_desktop::diagnostics

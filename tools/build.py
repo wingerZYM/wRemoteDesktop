@@ -18,7 +18,7 @@ import zipfile
 
 PLATFORMS = ("win-x64", "linux-x64", "mac-arm64", "mac-x64")
 HOST_TOOLS = {"Windows": "win", "Linux": "linux64", "Darwin": "mac"}
-ROLES = ("wRDHost", "wRDViewer")
+CLIENT = "wRemoteDesktop"
 
 
 def tool(path):
@@ -69,18 +69,20 @@ def compile_clients(src, output, target, options):
     suffix = ".exe" if system == "Windows" else ""
     gn = tool(src / "buildtools" / HOST_TOOLS[system] / ("gn" + suffix))
     ninja = options.ninja or tool(src / "third_party/ninja" / ("ninja" + suffix))
-    filters = ["--root-pattern=//remote_desktop:" + name for name in ROLES]
+    filters = ["--root-pattern=//remote_desktop:clients"]
     subprocess.run([gn, "gen", output, "--fail-on-unused-args", "--root-target=//remote_desktop",
                     *filters, "--args=" + " ".join(args)], cwd=src, env=env, check=True)
     limit = ["-j", str(options.jobs)] if options.jobs else []
-    subprocess.run([ninja, "-C", output, *limit, *ROLES], cwd=src, env=env, check=True)
+    subprocess.run([ninja, "-C", output, *limit, CLIENT], cwd=src, env=env, check=True)
 
 
 def sign_bundle(app, arch, version):
     contents = app / "Contents"
     with (contents / "Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
-    if (info.get("CFBundleExecutable") != app.stem or
+    if (info.get("CFBundleIdentifier") != "local.remote-desktop." + CLIENT or
+            info.get("CFBundleExecutable") != app.stem or
+            info.get("CFBundleVersion") != version or
             info.get("CFBundleShortVersionString") != version):
         raise ValueError(f"Unexpected executable or version in {app}/Contents/Info.plist")
     binary = contents / "MacOS" / app.stem
@@ -112,20 +114,20 @@ def sign_bundle(app, arch, version):
 
 def stage(src, build, dest, target, version):
     dest.mkdir()
+    # Full dependency notices are embedded in each client executable.
+    shutil.copyfile(src / "remote_desktop/LICENSE", dest / "LICENSE")
     if target.startswith("mac-"):
-        for name in ROLES:
-            app = dest / (name + ".app")
-            shutil.copytree(build / app.name, app, symlinks=True)
-            sign_bundle(app, target.split("-")[1], version)
+        app = dest / (CLIENT + ".app")
+        shutil.copytree(build / app.name, app, symlinks=True)
+        sign_bundle(app, target.split("-")[1], version)
     elif target == "win-x64":
-        for name in ROLES:
-            shutil.copy2(build / (name + ".exe"), dest)
+        shutil.copy2(build / (CLIENT + ".exe"), dest)
     else:
         strip = tool(src / "third_party/llvm-build/Release+Asserts/bin/llvm-strip")
-        for name in ROLES:
-            subprocess.run([strip, "--strip-unneeded", "-o", dest / name,
-                            build / name], check=True)
-            shutil.copymode(build / name, dest / name)
+        client = build / CLIENT
+        subprocess.run([strip, "--strip-unneeded", "-o", dest / client.name,
+                        client], check=True)
+        shutil.copymode(client, dest / client.name)
 
 
 def archive(directory, path):
