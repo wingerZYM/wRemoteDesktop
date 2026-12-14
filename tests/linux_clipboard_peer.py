@@ -24,7 +24,7 @@ def main():
     invite = sys.stdin.buffer.readline(515)
     if len(invite.strip()) != 12 or not invite.strip().isdigit():
         return 2
-    viewer = subprocess.Popen([sys.argv[1], "--viewer-session", "--clipboard-diagnostics",
+    viewer = subprocess.Popen([sys.argv[1], "--desktop-session", "--role=viewer", "--clipboard-diagnostics",
                                f"--signaling-config={sys.argv[2]}"],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     viewer.stdin.write(invite)

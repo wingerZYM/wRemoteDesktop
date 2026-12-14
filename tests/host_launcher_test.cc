@@ -1,13 +1,52 @@
 #include "remote_desktop/app/host_launcher.h"
 
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
+#include "base/command_line.h"
+#include "remote_desktop/app/shell.h"
 
 namespace {
 
 using remote_desktop::HostLauncher;
 using remote_desktop::l10n::Id;
+
+void CheckSessionVideoSwitches() {
+  using base::CommandLine;
+  auto child = [](const CommandLine& source, bool host) {
+    CommandLine command(CommandLine::NO_PROGRAM);
+    remote_desktop::AppendSessionVideoSwitches(source, host, command);
+    return command;
+  };
+  CommandLine empty(CommandLine::NO_PROGRAM);
+  CHECK(child(empty, true).GetSwitches().empty());
+  CHECK(child(empty, false).GetSwitches().empty());
+  for (const char* mode : {"off", "invalid", "observe", "on"}) {
+    CommandLine source(CommandLine::NO_PROGRAM);
+    source.AppendSwitchASCII("wrd-adaptive-video", mode);
+    source.AppendSwitchASCII("wrd-video-receive-bps", "3100000");
+    source.AppendSwitch("unrelated");
+    const auto host = child(source, true);
+    const bool enabled = std::string_view(mode) == "observe" ||
+                         std::string_view(mode) == "on";
+    CHECK(host.GetSwitches().size() == (enabled ? 1u : 0u));
+    CHECK(host.GetSwitchValueASCII("wrd-adaptive-video") ==
+          (enabled ? mode : ""));
+    const auto viewer = child(source, false);
+    CHECK(viewer.GetSwitches().size() == 1u);
+    CHECK(viewer.GetSwitchValueASCII("wrd-video-receive-bps") == "3100000");
+  }
+  for (const char* flag :
+       {"wrd-video-size-table", "wrd-video-refine", "wrd-video-fixed-rate",
+        "wrd-video-feedback", "wrd-video-fps", "wrd-video-resolution",
+        "wrd-video-quality"}) {
+    CommandLine source(CommandLine::NO_PROGRAM);
+    source.AppendSwitch(flag);
+    CHECK(child(source, true).GetSwitches() == source.GetSwitches());
+    CHECK(child(source, false).GetSwitches().empty());
+  }
+}
 
 void CheckStopAndRenew() {
   HostLauncher host(HostLauncher::Platform::kLinux);
@@ -173,6 +212,7 @@ void CheckExpiryAndErrors(HostLauncher::Platform platform) {
 }  // namespace
 
 int main() {
+  CheckSessionVideoSwitches();
   CheckStopAndRenew();
   CheckFailures();
   CheckWindows();

@@ -17,7 +17,11 @@
 #include "base/system/sys_info.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "remote_desktop/shared/video_feedback.h"
+#include "remote_desktop/shared/video_measurements.h"
 #include "third_party/zlib/google/zip.h"
+
+remote_desktop::VideoMeasurements::VideoMeasurements() = default;
 
 namespace remote_desktop::diagnostics {
 Snapshot::Snapshot() = default;
@@ -39,6 +43,8 @@ using Dict = base::DictValue;
 using Dict = base::Value::Dict;
 #endif
 constexpr size_t kMaxEvents = 2048;
+constexpr size_t kMaxVideoSamples = 900;
+constexpr std::string_view kVideoPrefix = "VIDEO_SAMPLE ";
 constexpr size_t kMaxWire = 3072;
 constexpr size_t kMaxArchive = 10 * 1024 * 1024;
 constexpr std::string_view kEvents[] = {"STARTING",
@@ -76,6 +82,10 @@ constexpr std::string_view kEvents[] = {"STARTING",
                                         "AUDIO_ERROR",
                                         "AUDIO_UNAVAILABLE",
                                         "VIDEO_ENCODER",
+                                        "VIDEO_ENCODER_PATH",
+                                        "VIDEO_VEA_FALLBACK",
+                                        "VIDEO_LIMIT",
+                                        "VIDEO_SENDER_LIMIT",
                                         "VIDEO_ENCODER_FALLBACK",
                                         "VIDEO_DECODER",
                                         "VIDEO_DECODER_FALLBACK",
@@ -93,6 +103,7 @@ constexpr std::string_view kBackends[] = {"libaom",
                                           "VA-API"};
 constexpr std::string_view kReasons[] = {"unsupported-profile",
                                          "encode-error",
+                                         "keyframe-dropped",
                                          "timeout",
                                          "configure",
                                          "decode",
@@ -146,6 +157,9 @@ struct Store {
   bool has_painted = false;
   bool imported = false;
   bool has_bytes = false;
+  EncodedTotals encoded;
+  unsigned sender_count = 0;
+  unsigned sender_failures = 0;
 };
 Store& Get() {
   static base::NoDestructor<Store> store;
@@ -170,6 +184,29 @@ bool Numeric(std::string_view value, double max = 1e9) {
   return value.size() < 30 && base::StringToDouble(value, &n) &&
          std::isfinite(n) && n >= 0 && n <= max;
 }
+constexpr std::string_view kVideoDeltas[] = {
+    "sample_ms",     "encoded_bytes", "encoded_frames", "key_frames",
+    "primary_bytes", "retry_bytes",   "nack_delta",     "pli_delta",
+    "available_bps", "pair_rtt_ms"};
+constexpr std::string_view kFeedbackNumbers[] = {
+    "feedback_sequence", "feedback_stream",   "feedback_ms",
+    "visible",           "quality",           "complete_frames",
+    "decode_input",      "decoded_frames",    "painted_frames",
+    "decode_us",         "paint_us",          "decode_errors",
+    "no_output",         "decoder_fallbacks", "viewer_pli",
+    "render_path",       "target_fps",        "scale_percent",
+    "host_capture_us",   "host_scale_us",     "host_encode_us",
+    "host_encoded_fps"};
+constexpr std::string_view kAdaptationNumbers[] = {
+    "adaptive_write", "adaptive_epoch", "hard_bps",       "proposed_bps",
+    "applied_bps",    "applied_ok",     "baseline_ms",    "excess_ms",
+    "retry_permille", "moving",         "refined_frames", "encoder_moving",
+    "capture_moving"};
+constexpr std::string_view kVideoNumbers[] = {
+    "limit_bps",     "start_bps",    "limit_ok",        "sender_limit_bps",
+    "sender_ok",     "sender_count", "sender_failures", "route_epoch",
+    "encoder_epoch", "elapsed_ms",   "streams"};
+
 bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
   if (key == "peer_age_ms") {
     return !peer && Numeric(value);
@@ -179,6 +216,35 @@ bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
       return false;
     }
     return FieldAllowed(key.substr(5), value, true);
+  }
+  if (key == "device_reason") {
+    constexpr std::string_view reasons[] = {
+        "waiting",  "mode",       "hidden", "idle",   "network",
+        "recovery", "references", "host",   "decode", "paint",
+        "spare",    "hold",       "restore", "low-rate"};
+    return !peer && Contains(reasons, value);
+  }
+  if (Contains(kFeedbackNumbers, key)) {
+    return !peer && Numeric(value, 4294967295.0);
+  }
+  if (key == "adapt_reason") {
+    constexpr std::string_view reasons[] = {"missing", "idle",    "hold",
+                                            "stable",  "raise",   "congested",
+                                            "severe",  "cooldown"};
+    return !peer && Contains(reasons, value);
+  }
+  if (key == "encoder_path") {
+    return !peer && (value == "vea" || value == "native");
+  }
+  if (key == "vea_fallback") {
+    return !peer && Contains(kReasons, value);
+  }
+  if (key == "encoder_request_bps") {
+    return !peer && Numeric(value, 100000000);
+  }
+  if (Contains(kVideoDeltas, key) || Contains(kAdaptationNumbers, key) ||
+      Contains(kVideoNumbers, key)) {
+    return !peer && Numeric(value, 1e12);
   }
   if (key == "encoder_codec" || key == "decoder_codec") {
     return value == "AV1" || value == "H264" || value == "VP8" ||
@@ -191,17 +257,23 @@ bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
     return Contains(kReasons, value) || value == "hardware-error";
   }
   if (key == "renderer") {
-    return value == "Direct2D" || value == "GDI" || value == "Metal" ||
-           value == "AppKit" || value == "OpenGL" || value == "Cairo";
+    return value == "D3D11" || value == "Direct2D" || value == "GDI" ||
+           value == "Metal" || value == "AppKit" || value == "OpenGL" ||
+           value == "Cairo";
   }
-  if (key == "width" || key == "height") {
+  if (key == "requested_video_bps" || key == "adjusted_video_bps" ||
+      key == "vt_average_bps")
+    return Numeric(value, 1000000000);
+  if (key == "desktop_w" || key == "desktop_h" || key == "viewer_w" ||
+      key == "viewer_h" || key == "width" || key == "height") {
     return Numeric(value, 32768);
   }
   if (key == "receive_fps" || key == "paint_fps" || key == "encode_fps" ||
       key == "video_bps") {
     return Numeric(value);
   }
-  if (key == "rtt_ms" || key == "capture_ms" || key == "encode_ms") {
+  if (key == "scale_ms" || key == "rtt_ms" || key == "capture_ms" ||
+      key == "encode_ms") {
     return Numeric(value, 600000);
   }
   if (peer) {
@@ -215,9 +287,42 @@ bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
   }
   return false;
 }
+// Filter again at both trust boundaries. Never archive the original IPC line.
+std::string CleanVideoRecord(std::string_view json) {
+  if (json.size() > kMaxWire)
+    return {};
+  auto input = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  if (!input || input->FindInt("schema") != 1)
+    return {};
+  Dict clean;
+  clean.Set("schema", 1);
+  for (auto [key, value] : *input) {
+    if (!key.starts_with("peer_") && value.is_string() &&
+        FieldAllowed(key, value.GetString(), false))
+      clean.Set(key, value.GetString());
+  }
+  if (!clean.FindString("elapsed_ms") || !clean.FindString("route_epoch") ||
+      !clean.FindString("encoder_epoch") || !clean.FindString("streams"))
+    return {};
+  return Json(clean);
+}
+
 std::string Number(double value) {
   return base::NumberToString(std::round(value * 10) / 10);
 }
+void ClearInterval(Store& s) {
+  for (const auto& key : kVideoDeltas)
+    s.view.fields.erase(std::string(key));
+}
+
+void ResetEncoder(Store& s) {
+  s.encoded = {.generation = s.encoded.generation + 1};
+  s.samples.clear();
+  s.has_bytes = false;
+  s.began = base::TimeTicks::Now();
+  ClearInterval(s);
+}
+
 void AddSample(Store& s, Sample sample) {
   if (s.view.ended) {
     return;
@@ -287,8 +392,10 @@ void Begin(bool host) {
   s.view.started_ms = Now();
   s.began = base::TimeTicks::Now();
   s.peer_reported = {};
+  s.encoded = {.generation = s.encoded.generation + 1};
   s.samples.clear();
   s.imported = false;
+  s.sender_count = s.sender_failures = 0;
   s.has_painted = false;
   s.has_bytes = false;
   s.view.fields["state"] = "STARTING";
@@ -332,7 +439,52 @@ void Observe(std::string_view line) {
       values.emplace(token.substr(0, eq), token.substr(eq + 1));
     }
   }
+  if (name == "VIDEO_LIMIT" || name == "VIDEO_SENDER_LIMIT") {
+    unsigned maximum;
+    if (!base::StringToUint(values["max"], &maximum) || maximum > 100000000 ||
+        (values["ok"] != "0" && values["ok"] != "1"))
+      return;
+    auto& fields = s.view.fields;
+    if (name == "VIDEO_LIMIT") {
+      fields["limit_bps"] = base::NumberToString(maximum);
+      fields["limit_ok"] = values["ok"];
+      s.sender_count = s.sender_failures = 0;
+      fields.erase("start_bps");
+      if (Numeric(values["start"], maximum))
+        fields["start_bps"] = values["start"];
+      fields.erase("sender_limit_bps");
+      fields.erase("sender_ok");
+      fields["sender_count"] = "0";
+      fields["sender_failures"] = "0";
+    } else {
+      fields["sender_limit_bps"] = base::NumberToString(maximum);
+      fields["sender_ok"] = values["ok"];
+      ++s.sender_count;
+      s.sender_failures += values["ok"] == "0";
+      fields["sender_count"] = base::NumberToString(s.sender_count);
+      fields["sender_failures"] = base::NumberToString(s.sender_failures);
+    }
+    return;
+  }
+  if (name == "VIDEO_VEA_FALLBACK" || name == "VIDEO_ENCODER_FALLBACK") {
+    ResetEncoder(s);
+    for (const char* key :
+         {"encoder_path", "encoder_backend", "encoder_request_bps",
+          "vt_average_bps", "video_bps", "encode_fps"})
+      s.view.fields.erase(key);
+    if (name == "VIDEO_VEA_FALLBACK") {
+      s.view.fields["vea_fallback"] = Contains(kReasons, values["reason"])
+                                          ? values["reason"]
+                                          : "hardware-error";
+      return;
+    }
+  }
+  if (name == "VIDEO_ENCODER_PATH" &&
+      FieldAllowed("encoder_path", values["path"], false)) {
+    s.view.fields["encoder_path"] = values["path"];
+  }
   if (name == "ICE_SELECTED") {
+    ClearInterval(s);
     if ((values["local"] == "host" || values["local"] == "srflx" ||
          values["local"] == "relay" || values["local"] == "prflx") &&
         (values["remote"] == "host" || values["remote"] == "srflx" ||
@@ -377,6 +529,20 @@ std::string WireSnapshot() {
   return result.size() <= kMaxWire ? result : std::string();
 }
 bool Import(std::string_view line) {
+  if (line.starts_with(kVideoPrefix)) {
+    auto json = CleanVideoRecord(line.substr(kVideoPrefix.size()));
+    auto& s = Get();
+    base::AutoLock lock(s.lock);
+    if (json.empty() || !s.view.host || !s.view.has_session || s.view.ended)
+      return false;
+    const double now = Now();
+    auto& history = s.view.video_samples;
+    history.push_back({now, std::move(json)});
+    while (history.size() > kMaxVideoSamples ||
+           now - history.front().unix_ms > 900000)
+      history.pop_front();
+    return true;
+  }
   if (!line.starts_with("DIAG ") || line.size() > kMaxWire) {
     return false;
   }
@@ -389,6 +555,11 @@ bool Import(std::string_view line) {
   if (s.view.ended) {
     return false;
   }
+  // Snapshots replace optional metrics. A fallback must also clear the
+  // launcher's last VEA request and the previous route's byte counters.
+  std::erase_if(s.view.fields, [](const auto& item) {
+    return FieldAllowed(item.first, item.second, false);
+  });
   for (auto [key, value] : *d) {
     if (value.is_string() && FieldAllowed(key, value.GetString(), false)) {
       s.view.fields[key] = value.GetString();
@@ -421,6 +592,9 @@ bool ImportPeer(std::string_view message) {
     return false;
   }
   s.peer_reported = base::TimeTicks::Now();
+  std::erase_if(s.view.fields, [](const auto& item) {
+    return item.first.starts_with("peer_");
+  });
   for (auto [key, value] : *d) {
     if (value.is_string() && FieldAllowed(key, value.GetString(), true)) {
       s.view.fields["peer_" + key] = value.GetString();
@@ -428,6 +602,47 @@ bool ImportPeer(std::string_view message) {
   }
   return true;
 }
+void VideoViewportSample(int desktop_w,
+                         int desktop_h,
+                         int viewer_w,
+                         int viewer_h,
+                         double scale_ms) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.ended) {
+    return;
+  }
+  s.view.fields["scale_ms"] = Number(scale_ms);
+  for (auto [key, value] : {std::pair("desktop_w", desktop_w),
+                            {"desktop_h", desktop_h},
+                            {"viewer_w", viewer_w},
+                            {"viewer_h", viewer_h}}) {
+    s.view.fields[key] = base::NumberToString(value);
+  }
+}
+
+void WebrtcVideoRate(uint32_t target_bps, uint32_t adjusted_bps) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.ended) {
+    return;
+  }
+  s.view.fields["requested_video_bps"] = base::NumberToString(target_bps);
+  s.view.fields["adjusted_video_bps"] = base::NumberToString(adjusted_bps);
+}
+void VideoToolboxRate(int applied_bps) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.ended) {
+    return;
+  }
+  if (applied_bps > 0) {
+    s.view.fields["vt_average_bps"] = base::NumberToString(applied_bps);
+  } else {
+    s.view.fields.erase("vt_average_bps");
+  }
+}
+
 void ReceivedFrame(int w, int h) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
@@ -457,7 +672,61 @@ void PaintedFrame(std::string_view renderer, uint64_t serial) {
   s.painted = serial;
   AddSample(s, {.at = {}, .paint = 1});
 }
-void EncodedFrame(size_t bytes, int w, int h) {
+void EncoderRequest(int bps) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (!s.view.ended && bps > 0 && bps <= 100000000)
+    s.view.fields["encoder_request_bps"] = base::NumberToString(bps);
+}
+
+EncodedTotals ReadEncodedTotals() {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  return s.encoded;
+}
+
+std::string RecordVideoInterval(const VideoReading& reading,
+                                const std::optional<VideoInterval>& interval) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (!s.view.host || !s.view.has_session || s.view.ended ||
+      reading.encoded.generation != s.encoded.generation)
+    return {};
+  ClearInterval(s);
+  auto& fields = s.view.fields;
+  fields["elapsed_ms"] = base::NumberToString(reading.time_ms);
+  fields["encoder_epoch"] = base::NumberToString(reading.encoded.generation);
+  fields["route_epoch"] = base::NumberToString(reading.route);
+  fields["streams"] = base::NumberToString(reading.streams.size());
+  if (interval) {
+    fields["sample_ms"] = base::NumberToString(interval->duration_ms);
+    fields["encoded_bytes"] = base::NumberToString(interval->encoded_bytes);
+    fields["encoded_frames"] = base::NumberToString(interval->frames);
+    fields["key_frames"] = base::NumberToString(interval->keys);
+    fields["primary_bytes"] = base::NumberToString(interval->primary_bytes);
+    fields["retry_bytes"] = base::NumberToString(interval->retry_bytes);
+    fields["nack_delta"] = base::NumberToString(interval->nack);
+    fields["pli_delta"] = base::NumberToString(interval->pli);
+  }
+  if (reading.available_bps)
+    fields["available_bps"] = base::NumberToString(*reading.available_bps);
+  if (reading.rtt_ms)
+    fields["pair_rtt_ms"] = base::NumberToString(*reading.rtt_ms);
+
+  Dict sample;
+  sample.Set("schema", 1);
+  for (const auto& [key, value] : fields) {
+    if (!key.starts_with("peer_") && FieldAllowed(key, value, false))
+      sample.Set(key, value);
+  }
+  return "VIDEO_SAMPLE " + Json(sample);
+}
+
+void EncodedFrame(size_t bytes,
+                  int w,
+                  int h,
+                  bool key_frame,
+                  bool stream_changed) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
   if (s.view.ended) {
@@ -467,10 +736,100 @@ void EncodedFrame(size_t bytes, int w, int h) {
       h > 32768) {
     return;
   }
-  s.view.fields["width"] = base::NumberToString(w);
-  s.view.fields["height"] = base::NumberToString(h);
+  const auto width = base::NumberToString(w);
+  const auto height = base::NumberToString(h);
+  if (s.encoded.frames && stream_changed)
+    ResetEncoder(s);
+  s.view.fields["width"] = width;
+  s.view.fields["height"] = height;
+  ++s.encoded.frames;
+  s.encoded.keys += key_frame;
+  s.encoded.bytes += bytes;
   AddSample(s, {.at = {}, .encode = 1, .bytes = bytes});
 }
+void ClearAdaptation() {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  for (auto key : kAdaptationNumbers) {
+    s.view.fields.erase(std::string(key));
+  }
+  s.view.fields.erase("adapt_reason");
+}
+
+void ClearFeedback() {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  for (auto key : kFeedbackNumbers) {
+    s.view.fields.erase(std::string(key));
+  }
+  s.view.fields.erase("device_reason");
+}
+
+void DeviceFeedback(const VideoFeedback& v,
+                    const VideoTuning& tuning,
+                    std::string_view reason,
+                    const HostLoad& load) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  auto& f = s.view.fields;
+  f["device_reason"] = reason;
+  f["feedback_sequence"] = base::NumberToString(v.sequence);
+  f["feedback_stream"] = base::NumberToString(v.stream);
+  f["feedback_ms"] = base::NumberToString(v.duration_ms);
+  f["visible"] = base::NumberToString(int(v.visible));
+  f["quality"] = base::NumberToString(static_cast<unsigned>(v.quality));
+  f["complete_frames"] = base::NumberToString(v.complete);
+  f["decode_input"] = base::NumberToString(v.submitted);
+  f["decoded_frames"] = base::NumberToString(v.decoded);
+  f["painted_frames"] = base::NumberToString(v.painted);
+  f["decode_us"] = base::NumberToString(v.decode_us);
+  f["paint_us"] = base::NumberToString(v.paint_us);
+  f["decode_errors"] = base::NumberToString(v.errors);
+  f["no_output"] = base::NumberToString(v.no_output);
+  f["decoder_fallbacks"] = base::NumberToString(v.fallbacks);
+  f["viewer_pli"] = base::NumberToString(v.pli);
+  f["render_path"] = base::NumberToString(v.renderer);
+  f["target_fps"] = base::NumberToString(tuning.fps);
+  f["scale_percent"] = base::NumberToString(tuning.scale_percent);
+  f["host_capture_us"] = base::NumberToString(load.capture_us);
+  f["host_scale_us"] = base::NumberToString(load.scale_us);
+  f["host_encode_us"] = base::NumberToString(load.encode_us);
+  f["host_encoded_fps"] =
+      base::NumberToString(static_cast<int>(load.encoded_fps + 0.5));
+}
+
+void Adaptation(std::string_view reason,
+                bool write,
+                uint32_t epoch,
+                int hard,
+                int proposed,
+                int applied,
+                bool ok,
+                int baseline,
+                int excess,
+                int retry,
+                bool encoder_moving,
+                bool capture_moving,
+                uint64_t refined) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  auto& f = s.view.fields;
+  f["adapt_reason"] = reason;
+  f["adaptive_write"] = base::NumberToString(int(write));
+  f["adaptive_epoch"] = base::NumberToString(epoch);
+  f["hard_bps"] = base::NumberToString(hard);
+  f["proposed_bps"] = base::NumberToString(proposed);
+  f["applied_bps"] = base::NumberToString(applied);
+  f["applied_ok"] = base::NumberToString(int(ok));
+  f["baseline_ms"] = base::NumberToString(baseline);
+  f["excess_ms"] = base::NumberToString(excess);
+  f["retry_permille"] = base::NumberToString(retry);
+  f["moving"] = base::NumberToString(int(encoder_moving || capture_moving));
+  f["encoder_moving"] = base::NumberToString(int(encoder_moving));
+  f["capture_moving"] = base::NumberToString(int(capture_moving));
+  f["refined_frames"] = base::NumberToString(refined);
+}
+
 void VideoTiming(int bytes, double rtt, double capture, double encode) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
@@ -539,6 +898,24 @@ Bundle MakeBundle(const Snapshot& snapshot, bool session, bool events) {
       lines += Json(d) + "\n";
     }
     bundle.files["events.jsonl"] = std::move(lines);
+    if (session && snapshot.host && snapshot.has_session) {
+      std::string samples;
+      const auto& history = snapshot.video_samples;
+      size_t first = history.size() > kMaxVideoSamples
+                         ? history.size() - kMaxVideoSamples
+                         : 0;
+      for (size_t i = first; i < history.size(); ++i) {
+        const auto& item = history[i];
+        const double age = snapshot.captured_ms - item.unix_ms;
+        if (!std::isfinite(age) || age < 0 || age > 900000)
+          continue;
+        auto json = CleanVideoRecord(item.json);
+        if (!json.empty())
+          samples += json + "\n";
+      }
+      if (!samples.empty())
+        bundle.files["video_samples.jsonl"] = std::move(samples);
+    }
   }
   return bundle;
 }
@@ -557,7 +934,8 @@ bool SaveZip(const Bundle& bundle, const base::FilePath& destination) {
   }
   for (const auto& [name, content] : bundle.files) {
     if (name != "manifest.json" && name != "system.json" &&
-        name != "session.json" && name != "events.jsonl" && name != "LICENSE" &&
+        name != "session.json" && name != "events.jsonl" &&
+        name != "video_samples.jsonl" && name != "LICENSE" &&
         name != "THIRD_PARTY_NOTICES.txt" &&
         name != "RUST_LIBRARY_NOTICES.html") {
       return false;

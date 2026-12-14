@@ -54,7 +54,12 @@ def verify(src, archive, read, is_mac, build):
     if read("LICENSE") != files["LICENSE"]:
         raise ValueError("Missing package LICENSE")
     if embedded:
-        for role in ("wRDHost", "wRDViewer"):
+        roles = ("wRemoteDesktop",)
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as zip_file:
+                if "wRemoteDesktop.exe" not in zip_file.namelist():
+                    roles = ("wRDHost", "wRDViewer")
+        for role in roles:
             name = role + ".app/Contents/MacOS/" + role if is_mac else role + (".exe" if archive.suffix == ".zip" else "")
             binary = read(name)
             if any(data not in binary for data in payloads):
@@ -74,7 +79,14 @@ def main():
                 verify(args.src_root, path, package.read, False, args.build_dir)
         else:
             with tarfile.open(path, "r:gz") as package:
-                is_mac = "-mac-" in path.name or "wRDHost.app" in package.getnames()
+                roots = {name.split("/")[0] for name in package.getnames()}
+                is_mac = "-mac-" in path.name or "wRemoteDesktop.app" in roots
+                if is_mac and roots != {"wRemoteDesktop.app", "LICENSE"}:
+                    raise ValueError(f"{path}: unexpected Mac archive layout")
+                if is_mac:
+                    for asset in ("assist.icns", "chromoting128.png", "zh-CN.pak"):
+                        if not package.getmember("wRemoteDesktop.app/Contents/Resources/" + asset).size:
+                            raise ValueError(f"{path}: empty resource {asset}")
                 verify(args.src_root, path, lambda name: package.extractfile(name).read(), is_mac, args.build_dir)
 
 

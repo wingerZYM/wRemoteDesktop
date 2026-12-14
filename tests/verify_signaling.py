@@ -10,12 +10,12 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 
-from signaling_fixture import bad_profile, broker, post
+from signaling_fixture import windows_client, bad_profile, broker, post
 
 
 @contextmanager
 def host(bin_dir, profile, allow_expiry=False):
-    p = subprocess.Popen([bin_dir / "wRDHost.exe", "--desktop-session",
+    p = subprocess.Popen([windows_client(bin_dir, "host"), "--role=host", "--desktop-session",
                           f"--signaling-config={profile}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     lines = queue.Queue()
     def drain():
@@ -49,7 +49,7 @@ def host(bin_dir, profile, allow_expiry=False):
 
 
 def rejected(bin_dir, profile, code, expected):
-    result = subprocess.run([bin_dir / "wRDViewer.exe", "--desktop-session",
+    result = subprocess.run([windows_client(bin_dir, "viewer"), "--role=viewer", "--desktop-session",
                              f"--signaling-config={profile}"], input=(code + "\n").encode(),
                             capture_output=True, timeout=25)
     assert result.returncode == 2 and result.stdout.strip() == expected.encode(), (result.returncode, result.stdout)

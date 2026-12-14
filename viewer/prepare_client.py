@@ -2,7 +2,8 @@
 import sys
 from pathlib import Path
 
-source, output, ftl_source = map(Path, sys.argv[1:])
+source, output, ftl_source = map(Path, sys.argv[1:4])
+native_video = "--native-video" in sys.argv[4:]
 output.mkdir(parents=True, exist_ok=True)
 
 
@@ -64,6 +65,24 @@ header = replace_once(header, "  std::string host_id_;", """#if BUILDFLAG(IS_WIN
   remote_desktop::PosixAudioPlayer session_audio_;
 #endif
   std::string host_id_;""")
+header = '#include "remote_desktop/shared/video_viewport.h"\n' + header
+header = replace_once(header, "  void StopSession();", """  void StopSession();
+  void SetVideoViewport(remote_desktop::VideoViewport size);
+#if BUILDFLAG(IS_WIN)
+  bool QualityAvailable() const;
+  bool FeedbackSupported() const { return feedback_supported_; }
+  void PollVideoFeedback(bool visible, remote_desktop::Quality quality);
+#endif""")
+header = replace_once(header, "  std::unique_ptr<protocol::ConnectionToHost> connection_;",
+                      """  remote_desktop::VideoViewport viewport_;
+  bool viewport_supported_ = false;
+#if BUILDFLAG(IS_WIN)
+  bool feedback_supported_ = false;
+  bool modes_supported_ = false;
+  uint32_t quality_route_ = 0;
+#endif
+  std::unique_ptr<protocol::ConnectionToHost> connection_;""")
+header = '#include "remote_desktop/shared/video_feedback.h"\n' + header
 (output / "viewer_client.h").write_text(header)
 impl = (source / "remoting_client.cc").read_text()
 impl = replace_once(impl, '"remoting/client/common/remoting_client.h"', '"viewer_client.h"')
@@ -139,9 +158,22 @@ impl = replace_once(impl, """    const protocol::Capabilities& capabilities) {
   }
   const bool chat = file_dialogs_ && HasCapability(capabilities.capabilities(), remote_desktop::kChatCapability);
   if (chat) supported.emplace_back(remote_desktop::kChatCapability);
+  const bool route = HasCapability(capabilities.capabilities(), remote_desktop::kRouteCapability);
+  if (route)
+    supported.emplace_back(remote_desktop::kRouteCapability);
+#if BUILDFLAG(IS_WIN)
+  feedback_supported_ = route && HasCapability(capabilities.capabilities(), remote_desktop::kFeedbackCapability);
+  modes_supported_ = feedback_supported_ && HasCapability(capabilities.capabilities(), remote_desktop::kQualityCapability);
+  if (feedback_supported_)
+    supported.emplace_back(remote_desktop::kFeedbackCapability);
+  if (modes_supported_)
+    supported.emplace_back(remote_desktop::kQualityCapability);
+#endif
   protocol::Capabilities reply;
   reply.set_capabilities(base::JoinString(supported, " "));
   connection_->host_stub()->SetCapabilities(reply);
+  if (route)
+    static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->EnableRoutes();
   if (chat) static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->OpenChat();
 """)
 impl += """
@@ -190,6 +222,57 @@ impl = replace_once(impl, "  connection_->set_video_renderer(video_renderer_.get
                     """  connection_->set_video_renderer(video_renderer_.get());
   connection_->InitializeAudio(base::ThreadPool::CreateSingleThreadTaskRunner(
       {base::TaskPriority::USER_BLOCKING}), session_audio_.GetWeakPtr());""")
+impl = replace_once(impl, "  protocol::Capabilities reply;", """  viewport_supported_ = viewport_.valid() &&
+      HasCapability(capabilities.capabilities(), remote_desktop::kViewportCapability);
+  if (viewport_supported_)
+    supported.emplace_back(remote_desktop::kViewportCapability);
+  protocol::Capabilities reply;""")
+impl = replace_once(impl, "  connection_->host_stub()->SetCapabilities(reply);", """  connection_->host_stub()->SetCapabilities(reply);
+  if (viewport_supported_)
+    SetVideoViewport(viewport_);""")
+impl += """
+void remoting::RemotingClient::SetVideoViewport(remote_desktop::VideoViewport size) {
+  if (!size.valid())
+    return;
+  viewport_ = size;
+  if (viewport_supported_ && connection_ && connection_->host_stub()) {
+    protocol::ExtensionMessage request;
+    request.set_type(remote_desktop::kViewportCapability);
+    request.set_data(size.Serialize());
+    connection_->host_stub()->DeliverClientMessage(request);
+  }
+}
+"""
+impl = replace_once(impl, "constexpr std::int32_t kMinBitrateBps = 10485760;\n", "")
+impl = replace_once(impl, """    protocol::PeerConnectionParameters peer_connection_params;
+    peer_connection_params.set_preferred_min_bitrate_bps(kMinBitrateBps);
+    connection_->host_stub()->ControlPeerConnection(peer_connection_params);""",
+    "    static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->SendVideoRates();")
+impl = replace_once(impl, """void RemotingClient::DeliverHostMessage(
+    const protocol::ExtensionMessage& message) {
+  NOTIMPLEMENTED();""", """void RemotingClient::DeliverHostMessage(
+    const protocol::ExtensionMessage& message) {
+#if BUILDFLAG(IS_WIN)
+  if (modes_supported_ && connection_ && message.type() == remote_desktop::kQualityCapability) {
+    auto ack = remote_desktop::ParseFields<2>(message.data());
+    auto* viewer = static_cast<protocol::ViewerConnectionToHost*>(connection_.get());
+    if (ack && (*ack)[0] == viewer->RouteGeneration() && (*ack)[1] <= 1)
+      quality_route_ = (*ack)[1] ? (*ack)[0] : 0;
+  }
+#endif""")
+impl += """
+#if BUILDFLAG(IS_WIN)
+bool remoting::RemotingClient::QualityAvailable() const {
+  return modes_supported_ && connection_ && quality_route_ &&
+      static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->RouteGeneration() == quality_route_;
+}
+void remoting::RemotingClient::PollVideoFeedback(bool visible, remote_desktop::Quality quality) {
+  if (connection_ && feedback_supported_)
+    static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->PollFeedback(
+        visible, quality, QualityAvailable());
+}
+#endif
+"""
 (output / "viewer_client.cc").write_text(impl)
 
 # Upstream's probe replaces its renderer whenever any monitor's media or
@@ -208,6 +291,12 @@ h = replace_once(h, "  ViewerConnectionToHost();",
 h = replace_once(h, "  ViewerConnectionToHost();", """  ViewerConnectionToHost();
   void SetFileDialogs(remote_desktop::Upload::DialogFactory dialogs) { file_dialogs_ = std::move(dialogs); }
   void OpenChat();
+  void EnableRoutes();
+#if BUILDFLAG(IS_WIN)
+  uint32_t RouteGeneration() const { return downlink_.generation; }
+  void PollFeedback(bool visible, remote_desktop::Quality quality, bool modes);
+#endif
+  void SendVideoRates();
   void EnableFileReception() { accept_host_files_ = true; }
   bool FileTransferActive() const;
   bool StartFileUpload();
@@ -216,12 +305,112 @@ h = replace_once(h, "  State state_ = INITIALIZING;", """  remote_desktop::Uploa
   std::unique_ptr<remote_desktop::Upload> file_transfer_;
   remote_desktop::ChatChannel chat_;
   bool accept_host_files_ = false;
+  bool tcp_relay_ = false;
+  remote_desktop::Downlink downlink_;
+  bool route_enabled_ = false;
+  base::OneShotTimer route_timer_;
+  base::TimeTicks sent_at_;
+#if BUILDFLAG(IS_WIN)
+  remote_desktop::ViewerFeedback feedback_;
+#endif
   void StartFileTransfer(bool sender, std::unique_ptr<MessagePipe> pipe);
   State state_ = INITIALIZING;""")
 h = '#include "remote_desktop/shared/conversation.h"\n#include "remote_desktop/shared/upload.h"\n' + h
+h = '#include "build/build_config.h"\n#if BUILDFLAG(IS_WIN)\n#include "remote_desktop/viewer/win/video_feedback.h"\n#endif\n' + h
+h = '#include "remote_desktop/shared/adaptive_video.h"\n#include "base/timer/timer.h"\n' + h
+if native_video:
+    h = h.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter")
 (output / "viewer_connection.h").write_text(h)
 cc = (protocol / "webrtc_connection_to_host.cc").read_text().replace("WebrtcConnectionToHost", "ViewerConnectionToHost")
 cc = replace_once(cc, '"remoting/protocol/webrtc_connection_to_host.h"', '"viewer_connection.h"')
+cc = '#include "base/command_line.h"\n#include "base/strings/string_number_conversions.h"\n' + cc
+cc = '#include "remote_desktop/shared/video_rate.h"\n#include "remoting/proto/control.pb.h"\n' + cc
+cc = replace_once(cc, "    const TransportRoute& route) {}", """    const TransportRoute& route) {
+  const bool tcp = remote_desktop::IsTcpRelay(route.type == TransportRoute::RELAY,
+                                               transport_->transport_protocol());
+  ++downlink_.generation;
+#if BUILDFLAG(IS_WIN)
+  feedback_.Reset();
+#endif
+  downlink_.path = remote_desktop::PathOf(route.type == TransportRoute::RELAY,
+                                          transport_->transport_protocol());
+  if (route_enabled_) {
+    SendVideoRates();
+    return;
+  }
+  if (tcp_relay_ != tcp) {
+    tcp_relay_ = tcp;
+    if (state_ == CONNECTED && host_stub())
+      SendVideoRates();
+  }
+}
+
+#if BUILDFLAG(IS_WIN)
+void ViewerConnectionToHost::PollFeedback(bool visible, remote_desktop::Quality quality, bool modes) {
+  if (!route_enabled_ || state_ != CONNECTED || !host_stub() || !transport_)
+    return;
+  auto selected = streams_.find(selected_label_);
+  if (selected == streams_.end())
+    return;
+  auto tracks = selected->second->GetVideoTracks();
+  if (tracks.size() != 1)
+    return;
+  // Do not delay a menu selection behind the next complete stats interval.
+  // The regular report still carries the mode for older peers and retries.
+  if (!modes) {
+    quality = remote_desktop::Quality::kAuto;
+  } else if (auto mode = feedback_.QualityChange(tracks.front()->id(), downlink_.generation,
+                                                 visible, quality)) {
+    ExtensionMessage msg;
+    msg.set_type(remote_desktop::kQualityCapability);
+    msg.set_data(*mode);
+    host_stub()->DeliverClientMessage(msg);
+  }
+  feedback_.Poll(transport_->peer_connection(), tracks.front()->id(), downlink_.generation,
+      visible, quality, base::BindOnce([](ViewerConnectionToHost* self, std::string wire) {
+        if (!self->host_stub() || self->state_ != CONNECTED)
+          return;
+        ExtensionMessage msg;
+        msg.set_type(remote_desktop::kFeedbackCapability);
+        msg.set_data(std::move(wire));
+        self->host_stub()->DeliverClientMessage(msg);
+      }, base::Unretained(this)));
+}
+#endif
+
+void ViewerConnectionToHost::EnableRoutes() {
+  route_enabled_ = true;
+  int limit = 0;
+  if (base::StringToInt(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          "wrd-video-receive-bps"), &limit) && limit >= 1000 && limit <= remote_desktop::kMaxVideoBps)
+    downlink_.limit = limit;
+  SendVideoRates();
+}
+
+void ViewerConnectionToHost::SendVideoRates() {
+  if (route_enabled_) {
+    if (!downlink_.generation || state_ != CONNECTED || !host_stub())
+      return;
+    const auto now = base::TimeTicks::Now();
+    const auto due = sent_at_ + base::Milliseconds(250);
+    if (!sent_at_.is_null() && due > now) {
+      route_timer_.Start(FROM_HERE, due-now, this, &ViewerConnectionToHost::SendVideoRates);
+      return;
+    }
+    route_timer_.Stop();
+    sent_at_ = now;
+    ExtensionMessage request;
+    request.set_type(remote_desktop::kRouteCapability);
+    request.set_data(downlink_.Serialize());
+    host_stub()->DeliverClientMessage(request);
+    return;
+  }
+  PeerConnectionParameters rates;
+  rates.set_preferred_min_bitrate_bps(tcp_relay_ ? 0 : remote_desktop::kLegacyVideoMinBps);
+  if (tcp_relay_)
+    rates.set_preferred_max_bitrate_bps(remote_desktop::kTcpVideoMaxBps);
+  host_stub()->ControlPeerConnection(rates);
+}""")
 cc = replace_once(cc, """    GetOrCreateVideoAdapter(video_stream_label)
         ->SetVideoStatsChannel(std::move(pipe));""", """    if (!selected_label_.empty() && video_stream_label == selected_label_) {
       GetOrCreateVideoAdapter(video_stream_label)->SetVideoStatsChannel(std::move(pipe));
@@ -234,6 +423,9 @@ cc = replace_once(cc, "  if (video_adapter_ && video_adapter_->label() == stream
   if (video_adapter_ && video_adapter_->label() == stream->id()) {""")
 cc = replace_once(cc, "void ViewerConnectionToHost::CloseChannels() {", """void ViewerConnectionToHost::SelectDisplay(const std::string& label) {
   video_adapter_.reset();
+#if BUILDFLAG(IS_WIN)
+  feedback_.Reset();
+#endif
   selected_label_ = label;
   auto it = streams_.find(label);
   if (it != streams_.end()) {
@@ -289,6 +481,33 @@ void ViewerConnectionToHost::StartFileTransfer(bool sender, std::unique_ptr<Mess
 }
 }  // namespace remoting::protocol
 """
+
+cc = replace_once(cc, "void ViewerConnectionToHost::CloseChannels() {", """void ViewerConnectionToHost::CloseChannels() {
+  route_timer_.Stop();
+#if BUILDFLAG(IS_WIN)
+  feedback_.Reset();
+#endif
+  route_enabled_ = false;""")
+if native_video:
+    # Keep the upstream frame stats and completion callbacks. Skip the CPU
+    # allocation, conversion and task hop only for our D3D11 decoder buffers.
+    def adapt_video(text):
+        return text.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter").replace(
+            '"remoting/protocol/webrtc_video_renderer_adapter.h"', '"viewer_video_adapter.h"')
+
+    cc = adapt_video(cc)
+    vheader = adapt_video((protocol / "webrtc_video_renderer_adapter.h").read_text())
+    (output / "viewer_video_adapter.h").write_text(vheader.replace(
+        "REMOTING_PROTOCOL_WEBRTC_VIDEO_RENDERER_ADAPTER_H_", "WRD_VIEWER_VIDEO_ADAPTER_H_"))
+    video = adapt_video((protocol / "webrtc_video_renderer_adapter.cc").read_text())
+    video = '#include "remote_desktop/viewer/win/h264/native_frame.h"\n' + video
+    video = replace_once(video, "  stats->time_received = time_received;", """
+  stats->time_received = time_received;
+  if (auto native = remote_desktop::NativeFrame::Wrap(*frame)) {
+    DrawFrame(rtp_timestamp, std::move(stats), std::move(native));
+    return;
+  }""")
+    (output / "viewer_video_adapter.cc").write_text(video)
 (output / "viewer_connection.cc").write_text(cc)
 
 

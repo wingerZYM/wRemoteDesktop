@@ -6,7 +6,7 @@ import subprocess
 
 
 @contextmanager
-def staged_mac_app(args, role):
+def staged_mac_app(args):
     ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
            "-o", "ConnectTimeout=10", "--", args.mac]
     if args.wsl_distro:
@@ -16,7 +16,7 @@ def staged_mac_app(args, role):
     if not path.is_absolute() or not path.name.startswith("wrd-session"):
         raise RuntimeError("Unexpected Mac temporary directory")
     work = shlex.quote(temp)
-    app = role + ".app"
+    app = "wRemoteDesktop.app"
 
     def command(shell):
         return [*ssh, f"cd {work} && {shell}"]
@@ -25,6 +25,6 @@ def staged_mac_app(args, role):
         with args.package.open("rb") as archive:
             subprocess.run(command(f"tar -xzf - {app} && codesign --verify --deep --strict {app}"),
                            stdin=archive, timeout=90, check=True)
-        yield command, f"./{app}/Contents/MacOS/{role}"
+        yield command, f"./{app}/Contents/MacOS/wRemoteDesktop"
     finally:
         subprocess.run([*ssh, f"rm -rf -- {work}"], check=True, timeout=25)

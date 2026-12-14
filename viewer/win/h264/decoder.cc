@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
-#include <iterator>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -31,7 +30,9 @@
 #include "base/win/scoped_com_initializer.h"
 #include "media/base/win/mf_helpers.h"
 #include "media/base/win/mf_initializer.h"
+#include "remote_desktop/shared/video_measurements.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #include "remote_desktop/viewer/win/h264/decode_surface.h"
 #include "third_party/dav1d/libdav1d/include/dav1d/dav1d.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
@@ -44,12 +45,6 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr UINT32 kMaxDimension = 8192;
 constexpr UINT32 kMaxPixels = 8192 * 4320;
-
-webrtc::SdpVideoFormat H264Format() {
-  return webrtc::SdpVideoFormat("H264", {{"packetization-mode", "1"},
-                                         {"level-asymmetry-allowed", "1"},
-                                         {"profile-level-id", "4d0033"}});
-}
 
 ComPtr<IMFTransform> NewDecoder(bool av1, DecodeSurface* surface) {
   ComPtr<IMFTransform> result;
@@ -398,13 +393,19 @@ class Decoder final : public webrtc::VideoDecoder {
       w = area.Area.cx;
       h = area.Area.cy;
     }
-    auto i420 = webrtc::I420Buffer::Create(w, h);
-    if (hardware_ ? !surface_->Read(sample, *i420)
-                  : !ReadSystemMemory(sample, type.Get(), i420.get())) {
-      return false;
+    webrtc::scoped_refptr<webrtc::VideoFrameBuffer> pixels;
+    if (hardware_) {
+      pixels = surface_->Frame(sample, w, h);
+      if (!pixels)
+        return false;
+    } else {
+      auto i420 = webrtc::I420Buffer::Create(w, h);
+      if (!ReadSystemMemory(sample, type.Get(), i420.get()))
+        return false;
+      pixels = std::move(i420);
     }
     auto frame = webrtc::VideoFrame::Builder()
-                     .set_video_frame_buffer(i420)
+                     .set_video_frame_buffer(std::move(pixels))
                      .set_rtp_timestamp(stamp->rtp)
                      .build();
     pending_times_.erase(stamp);
@@ -498,6 +499,17 @@ class PreferredDecoder final : public webrtc::VideoDecoder {
   }
   int32_t Decode(const webrtc::EncodedImage& image,
                  int64_t render_time) override {
+    const bool hardware = hardware_ != nullptr;
+    bool silent = false;
+    auto result = DecodeFrame(image, render_time, &silent);
+    if (!image.PacketInfos().empty()) {
+      VideoMeasurements::Get().Decode(image.PacketInfos().front().ssrc(),
+          result < 0, silent, hardware && !hardware_);
+    }
+    return result;
+  }
+  int32_t DecodeFrame(const webrtc::EncodedImage& image, int64_t render_time,
+                      bool* silent) {
     if (hardware_) {
       // Tests invalidate this stream's own MFT after verified hardware output.
       if (lose_after_ && hardware_->frames() == lose_after_) {
@@ -506,6 +518,7 @@ class PreferredDecoder final : public webrtc::VideoDecoder {
       const uint64_t before = hardware_->frames();
       int32_t rv = hardware_->Decode(image, render_time);
       const bool emitted = hardware_->frames() != before;
+      *silent = !emitted;
       if (emitted) {
         silent_inputs_ = 0;
       }
@@ -530,6 +543,7 @@ class PreferredDecoder final : public webrtc::VideoDecoder {
       return WEBRTC_VIDEO_CODEC_ERROR;
     }
     int32_t rv = software_->Decode(image, render_time);
+    *silent |= rv == WEBRTC_VIDEO_CODEC_NO_OUTPUT;
     need_key_ = rv < 0;
     return rv;
   }
@@ -578,39 +592,21 @@ class Factory final : public webrtc::VideoDecoderFactory {
  public:
   Factory(std::unique_ptr<webrtc::VideoDecoderFactory> fallback,
           bool h264_only,
-          bool h264_available,
+          H264DecodeSupport h264_support,
           uint32_t lose_after)
       : fallback_(std::move(fallback)),
         h264_only_(h264_only),
-        h264_available_(h264_available),
+        h264_support_(h264_support),
         lose_after_(lose_after) {}
   std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
-    if (h264_only_) {
-      if (h264_available_) {
-        return {H264Format()};
-      }
-      return {};
-    }
-    auto formats = fallback_->GetSupportedFormats();
-    // Keep the actual AV1 format (including its advertised parameters).
-    auto av1 = std::ranges::find_if(formats, [](const auto& format) {
-      return format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0());
-    });
-    auto insert_at = formats.begin();
-    if (av1 != formats.end()) {
-      std::rotate(formats.begin(), av1, std::next(av1));
-      ++insert_at;
-    }
-    if (h264_available_) {
-      formats.insert(insert_at, H264Format());
-    }
-    return formats;
+    return DesktopDecoderFormats(fallback_->GetSupportedFormats(),
+                                 h264_support_, h264_only_);
   }
   std::unique_ptr<webrtc::VideoDecoder> Create(
       const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override {
-    if (format.IsSameCodec(H264Format())) {
-      if (!h264_available_) {
+    if (format.IsSameCodec(DesktopH264Format())) {
+      if (h264_support_ == H264DecodeSupport::kUnavailable) {
         return nullptr;
       }
       return std::make_unique<PreferredDecoder>(
@@ -630,7 +626,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
  private:
   std::unique_ptr<webrtc::VideoDecoderFactory> fallback_;
   const bool h264_only_;
-  const bool h264_available_;
+  const H264DecodeSupport h264_support_;
   const uint32_t lose_after_;
 };
 }  // namespace
@@ -649,13 +645,18 @@ std::unique_ptr<webrtc::VideoDecoderFactory> WithWindowsVideoDecoders(
   const bool h264_only =
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
           "viewer-video-codec") == "h264";
-  const bool available = (!com || com->Succeeded()) &&
-                         !!NewDecoder(/*av1=*/false, /*surface=*/nullptr);
-  if (h264_only) {
-    Status(available ? "VIDEO_DECODER_FORMATS H264_ONLY"
-                     : "VIDEO_DECODER_FORMATS NONE");
+  auto support = H264DecodeSupport::kUnavailable;
+  if ((!com || com->Succeeded()) && NewDecoder(false, nullptr)) {
+    DecodeSurface surface;
+    support = NewDecoder(false, &surface) ? H264DecodeSupport::kHardware
+                                          : H264DecodeSupport::kSoftware;
   }
-  return std::make_unique<Factory>(std::move(fallback), h264_only, available,
+  if (h264_only) {
+    Status(support == H264DecodeSupport::kUnavailable
+               ? "VIDEO_DECODER_FORMATS NONE"
+               : "VIDEO_DECODER_FORMATS H264_ONLY");
+  }
+  return std::make_unique<Factory>(std::move(fallback), h264_only, support,
                                    lose_after_frames_for_testing);
 }
 }  // namespace remote_desktop

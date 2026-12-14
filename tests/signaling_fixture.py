@@ -10,6 +10,13 @@ import subprocess
 import time
 
 
+def windows_client(bin_dir, role):
+    unified = bin_dir / "wRemoteDesktop.exe"
+    if unified.is_file():
+        return unified
+    return bin_dir / ("wRDHost.exe" if role == "host" else "wRDViewer.exe")
+
+
 @contextmanager
 def broker(bin_dir, state, *, options=(), env=None):
     profile = state / "signaling.conf"

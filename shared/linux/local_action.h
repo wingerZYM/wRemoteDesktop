@@ -8,6 +8,14 @@
 
 namespace remote_desktop {
 
+// The Host follows the desktop session even when the launcher runs under
+// XWayland. Its local controls must follow the Host's input rules too.
+inline bool HostUsesWayland() {
+  const char* type = g_getenv("XDG_SESSION_TYPE");
+  return g_strcmp0(type, "wayland") == 0 ||
+         (g_strcmp0(type, "x11") != 0 && g_getenv("WAYLAND_DISPLAY"));
+}
+
 // The portal injector never emits this evdev key. On Wayland GDK's
 // hardware_keycode is the compositor's evdev code plus the XKB offset.
 inline constexpr int kWaylandLocalKey = KEY_F12;

@@ -53,9 +53,7 @@ void WatchGtkLanguage(GtkWidget* owner, std::function<void()> update) {
 
 void InstallGtkLauncherMenu(GtkWindow* window,
                             GtkWidget* content,
-                            Id caption_id,
                             std::function<void()> update) {
-  diagnostics::SetRole(caption_id == Id::kHostCaption);
   InstallLauncherStyle(window);
   auto* header = gtk_header_bar_new();
   gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
@@ -69,7 +67,7 @@ void InstallGtkLauncherMenu(GtkWindow* window,
     gtk_window_set_icon(window, icon);
     g_object_unref(icon);
   }
-  auto* caption = gtk_label_new(nullptr);
+  auto* caption = gtk_label_new("wRemoteDesktop");
   LauncherStyle(caption, "wrd-caption");
   auto* version = gtk_label_new("v" WRD_DISPLAY_VERSION);
   LauncherStyle(version, "wrd-version");
@@ -99,8 +97,7 @@ void InstallGtkLauncherMenu(GtkWindow* window,
                       GINT_TO_POINTER(static_cast<int>(i)));
     gtk_menu_shell_append(GTK_MENU_SHELL(choices), items[i]);
   }
-  auto refresh = [settings, language, items, caption, caption_id, update = std::move(update)] {
-    gtk_label_set_text(GTK_LABEL(caption), Tr(caption_id));
+  auto refresh = [settings, language, items, update = std::move(update)] {
     gtk_menu_item_set_label(GTK_MENU_ITEM(settings), Tr(Id::kAppMenu));
     gtk_menu_item_set_label(GTK_MENU_ITEM(language), Tr(Id::kLanguage));
     gtk_menu_item_set_label(GTK_MENU_ITEM(items.front()), Tr(Id::kSystem));

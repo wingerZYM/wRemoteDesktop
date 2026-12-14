@@ -66,7 +66,7 @@ def main():
 
         send(peer, profile.read_text().strip())
         code = expect("CODE ").split()[1]
-        proc, lines = launch([args.viewer, "--desktop-session", "--signaling-config=" + str(profile)])
+        proc, lines = launch([args.viewer, "--role=viewer", "--desktop-session", "--signaling-config=" + str(profile)])
         send(proc, code)
         notice("PROMPT ")
         send(peer, "conversation")

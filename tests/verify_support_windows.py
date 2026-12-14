@@ -10,6 +10,8 @@ import subprocess
 import time
 import zipfile
 
+from verify_product_version import product_version
+
 u = c.windll.user32
 callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 u.GetDlgItem.argtypes = [w.HWND, c.c_int]
@@ -156,7 +158,9 @@ def run(binary, out):
         launcher = wait(lambda: next(iter(windows(proc.pid, "#32770")), None), "No launcher")
         u.PostMessageW(launcher, 0x111, 804, 0)  # About
         about = wait(lambda: next(iter(windows(proc.pid, "wRD.Support")), None), "No About")
-        wait(lambda: text(u.GetDlgItem(about, 10)).startswith("v1."), "No version")
+        version = "v" + product_version()
+        wait(lambda: text(u.GetDlgItem(about, 10)).startswith(version + " ("),
+             "About does not show the expected product version and Chromium baseline")
         assert cls(u.GetDlgItem(about, 10)) == "Static"
         assert "Windows" in text(u.GetDlgItem(about, 26))
         assert "BSD-3-Clause" in text(u.GetDlgItem(about, 28))
@@ -196,7 +200,7 @@ def run(binary, out):
         save(diag, proc.pid, archive, launcher)
         with zipfile.ZipFile(archive) as package:
             for name in package.namelist():
-                assert name in {"manifest.json", "system.json", "session.json", "events.jsonl"}
+                assert name in {"manifest.json", "system.json", "session.json", "events.jsonl", "video_samples.jsonl"}
                 body = package.read(name).decode()
                 assert body in preview.replace("\r\n", "\n")
             assert json.loads(package.read("manifest.json"))["contains_raw_logs"] is False

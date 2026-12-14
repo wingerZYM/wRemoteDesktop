@@ -6,6 +6,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/environment.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
@@ -13,6 +14,7 @@
 #include "build/build_config.h"
 #include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/shared/video_rate.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/openh264/src/codec/api/wels/codec_api.h"
 #include "third_party/webrtc/api/video/i420_buffer.h"
@@ -61,7 +63,8 @@ class OpenH264Encoder final : public Encoder {
       return base::unexpected(
           Encoder::EncodeResult::FRAME_SIZE_EXCEEDS_CAPABILITY);
     }
-    const int bitrate = std::clamp(params.bitrate_kbps, 64, 100000) * 1000;
+    const int bitrate = std::clamp(params.bitrate_kbps, 1, 100000) * 1000;
+    diagnostics::EncoderRequest(bitrate);
     if (!encoder_ || !size_.equals(frame.size())) {
       ISVCEncoder* raw = nullptr;
       if (WelsCreateSVCEncoder(&raw) != 0) {
@@ -190,10 +193,12 @@ class PreferredEncoder final : public Encoder {
  public:
   PreferredEncoder(webrtc::VideoCodecType codec,
                    std::unique_ptr<Encoder> software,
-                   std::unique_ptr<Encoder> hardware)
+                   std::unique_ptr<Encoder> hardware,
+                   HardwareRetry retry = {})
       : codec_(codec),
         software_(std::move(software)),
-        gpu_(std::move(hardware)) {}
+        gpu_(std::move(hardware)),
+        retry_(std::move(retry)) {}
   void Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
               const FrameParams& params,
               EncodeCallback done) override {
@@ -201,26 +206,69 @@ class PreferredEncoder final : public Encoder {
       std::move(done).Run(EncodeResult::SUCCEEDED, nullptr);
       return;
     }
+    FrameParams bounded = params;
+    bounded.bitrate_kbps = BoundedEncoderKbps(params.bitrate_kbps);
+    if (bounded.bitrate_kbps <= 0) {
+      std::move(done).Run(EncodeResult::SUCCEEDED, nullptr);
+      return;
+    }
     encode_started_ = base::TimeTicks::Now();
     capture_ms_ = frame->capture_time_ms();
     if (!use_software_ && !gpu_) {
-      gpu_ = CreatePlatformHardwareEncoder(codec_, frame->size(), params.fps);
+      ChooseHardware(frame->size(), params.fps);
       if (!gpu_) {
         SelectSoftware("unsupported-profile");
       }
     }
     if (use_software_) {
-      EncodeSoftware(std::move(frame), params, std::move(done));
+      EncodeSoftware(std::move(frame), bounded, std::move(done));
       return;
     }
     pending_ = webrtc::SharedDesktopFrame::Wrap(std::move(frame));
-    params_ = params;
+    params_ = bounded;
+    if (key_drops_) {
+      RequestKeyFrame(*pending_, params_);
+    }
     done_ = std::move(done);
-    // Linux probes the regular and low-power VA encoders serially on
-    // startup. Allow both first-frame waits plus pipeline setup/teardown.
+    SubmitHardware();
+  }
+
+ private:
+  enum class Backend { kInjected, kVea, kNative };
+
+  void ChooseHardware(webrtc::DesktopSize size, int fps) {
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+    const auto mode = base::Environment::Create()->GetVar("WRD_HOST_ENCODER");
+    if (mode == "native") {
+      backend_ = Backend::kNative;
+      gpu_ = CreateNativeHardwareEncoder(codec_);
+      return;
+    }
+    if (mode != "vea")
+      retry_ = base::BindOnce(&CreateNativeHardwareEncoder, codec_);
+#endif
+    backend_ = Backend::kVea;
+    gpu_ = CreateVeaEncoder(codec_, size, fps);
+    if (!gpu_)
+      TryCompatibilityEncoder("unsupported-profile");
+  }
+
+  bool TryCompatibilityEncoder(const char* reason) {
+    if (!retry_)
+      return false;
+    Status(std::string("VIDEO_VEA_FALLBACK codec=") + CodecName() +
+           " reason=" + reason);
+    backend_ = Backend::kNative;
+    gpu_ = std::move(retry_).Run();
+    return !!gpu_;
+  }
+
+  void SubmitHardware() {
     auto timeout = base::Seconds(2);
 #if BUILDFLAG(IS_LINUX)
-    if (!pending_->size().equals(last_probe_size_)) {
+    // GStreamer probes regular and low-power drivers sequentially.
+    if (backend_ == Backend::kNative &&
+        !pending_->size().equals(last_probe_size_)) {
       last_probe_size_ = pending_->size();
       timeout = base::Seconds(4);
     }
@@ -229,25 +277,32 @@ class PreferredEncoder final : public Encoder {
                     base::BindOnce(&PreferredEncoder::FallBack,
                                    weak_.GetWeakPtr(), "timeout"));
     gpu_->Encode(
-        pending_->Share(), params,
+        pending_->Share(), params_,
         base::BindOnce(&PreferredEncoder::OnHardwareFrame, weak_.GetWeakPtr()));
   }
 
- private:
   const char* CodecName() const {
     return codec_ == webrtc::kVideoCodecAV1 ? "AV1" : "H264";
   }
   void OnHardwareFrame(EncodeResult status,
                        std::unique_ptr<EncodedFrame> packet) {
-    // A rate controller may intentionally skip a delta frame. A skipped
-    // first frame or requested keyframe still needs the software retry.
-    if (status == EncodeResult::SUCCEEDED && !packet && reported_ &&
-        !params_.key_frame) {
-      watchdog_.Stop();
-      pending_.reset();
-      std::move(done_).Run(status, nullptr);
+    // A rate-control skip is not an encoder error. Retry an outstanding
+    // IDR on a fresh capture, not the stale pixels that missed the budget.
+    // Bound consecutive IDR skips so a stuck backend still fails over.
+    if (status == EncodeResult::SUCCEEDED && !packet) {
+      const bool needs_key = !reported_ || params_.key_frame ||
+                             !encoded_size_.equals(pending_->size());
+      if (!needs_key || (codec_ == webrtc::kVideoCodecH264 &&
+                         ++key_drops_ <= 4)) {
+        watchdog_.Stop();
+        pending_.reset();
+        std::move(done_).Run(status, nullptr);
+        return;
+      }
+      FallBack("keyframe-dropped");
       return;
     }
+    key_drops_ = 0;
     if (status != EncodeResult::SUCCEEDED || !packet || !packet->data ||
         !packet->data->size() || (!reported_ && !packet->key_frame)) {
       FallBack(status == EncodeResult::FRAME_SIZE_EXCEEDS_CAPABILITY
@@ -257,10 +312,22 @@ class PreferredEncoder final : public Encoder {
     }
     watchdog_.Stop();
     pending_.reset();
-    diagnostics::EncodedFrame(packet->data->size(), packet->dimensions.width(),
-                              packet->dimensions.height());
+    RecordFrame(*packet);
+    if (backend_ == Backend::kNative)
+      diagnostics::EncoderRequest(params_.bitrate_kbps * 1000);
+    if (!reported_ && backend_ != Backend::kInjected) {
+      Status(std::string("VIDEO_ENCODER_PATH codec=") + CodecName() +
+             (backend_ == Backend::kVea ? " path=vea" : " path=native"));
+    }
     ReportFrame("hardware");
     std::move(done_).Run(status, std::move(packet));
+  }
+  void RecordFrame(const EncodedFrame& packet) {
+    // Compare within one stream. Two monitors can alternate different sizes.
+    const bool changed = !reported_ || !encoded_size_.equals(packet.dimensions);
+    encoded_size_ = packet.dimensions;
+    diagnostics::EncodedFrame(packet.data->size(), encoded_size_.width(),
+                              encoded_size_.height(), packet.key_frame, changed);
   }
   void ReportFrame(const char* backend) {
     diagnostics::VideoTiming(
@@ -279,23 +346,47 @@ class PreferredEncoder final : public Encoder {
            " reason=" + reason);
   }
   void FallBack(const char* reason) {
+    key_drops_ = 0;
     weak_.InvalidateWeakPtrs();
     watchdog_.Stop();
     gpu_.reset();
+    params_.bitrate_kbps = BoundedEncoderKbps(params_.bitrate_kbps);
+    if (TryCompatibilityEncoder(reason)) {
+      // A late completion from the old encoder cannot finish the retry.
+      reported_ = false;
+      RequestKeyFrame(*pending_, params_);
+      SubmitHardware();
+      return;
+    }
     SelectSoftware(reason);
     EncodeSoftware(std::move(pending_), params_, std::move(done_));
+  }
+  static void RequestKeyFrame(webrtc::DesktopFrame& frame, FrameParams& params) {
+    // A new decoder reference needs the whole desktop, even for a delta.
+    frame.mutable_updated_region()->SetRect(
+        webrtc::DesktopRect::MakeSize(frame.size()));
+    params.key_frame = true;
+    params.clear_active_map = true;
   }
   void EncodeSoftware(std::unique_ptr<webrtc::DesktopFrame> frame,
                       FrameParams params,
                       EncodeCallback done) {
-    // A fresh decoder reference needs a complete desktop, even when capture
-    // only marked a small dirty rectangle on the failed frame.
-    if (!reported_) {
-      frame->mutable_updated_region()->SetRect(
-          webrtc::DesktopRect::MakeSize(frame->size()));
-      params.key_frame = true;
-      params.clear_active_map = true;
+    if (!reported_)
+      RequestKeyFrame(*frame, params);
+    // Bound the first burst from libaom, including an IDR-equivalent frame
+    // after GPU fallback or a viewport resize. Delta frames retain the normal
+    // quantizer range so static text can recover its detail.
+    const auto size = frame->size();
+    if (codec_ == webrtc::kVideoCodecAV1 && params.bitrate_kbps > 0 &&
+        (params.key_frame || !size.equals(software_size_))) {
+      const int64_t pixels = int64_t{size.width()} * size.height();
+      const int64_t bps = int64_t{params.bitrate_kbps} * 1000;
+      if (bps < 3 * pixels) {
+        params.vpx_min_quantizer = bps < pixels ? 52 : 42;
+        params.vpx_max_quantizer = 56;
+      }
     }
+    software_size_ = size;
     software_->Encode(std::move(frame), params,
                       base::BindOnce(&PreferredEncoder::OnSoftwareFrame,
                                      weak_.GetWeakPtr(), std::move(done)));
@@ -309,22 +400,25 @@ class PreferredEncoder final : public Encoder {
         std::move(done).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
         return;
       }
-      diagnostics::EncodedFrame(packet->data->size(),
-                                packet->dimensions.width(),
-                                packet->dimensions.height());
+      RecordFrame(*packet);
       ReportFrame(codec_ == webrtc::kVideoCodecAV1 ? "libaom" : "OpenH264");
     }
     std::move(done).Run(status, std::move(packet));
   }
+  webrtc::DesktopSize encoded_size_;
+  webrtc::DesktopSize software_size_;
   const webrtc::VideoCodecType codec_;
   std::unique_ptr<Encoder> software_;
   std::unique_ptr<Encoder> gpu_;
+  HardwareRetry retry_;
   std::unique_ptr<webrtc::SharedDesktopFrame> pending_;
   FrameParams params_;
   EncodeCallback done_;
   base::OneShotTimer watchdog_;
   base::TimeTicks encode_started_;
   int capture_ms_ = 0;
+  Backend backend_ = Backend::kInjected;
+  int key_drops_ = 0;
   bool use_software_ = false;
   bool reported_ = false;
 #if BUILDFLAG(IS_LINUX)
@@ -335,10 +429,11 @@ class PreferredEncoder final : public Encoder {
 }  // namespace
 
 std::unique_ptr<Encoder> CreateDesktopH264Encoder(
-    std::unique_ptr<Encoder> hardware) {
-  return std::make_unique<PreferredEncoder>(webrtc::kVideoCodecH264,
-                                            std::make_unique<OpenH264Encoder>(),
-                                            std::move(hardware));
+    std::unique_ptr<Encoder> hardware,
+    HardwareRetry retry) {
+  return std::make_unique<PreferredEncoder>(
+      webrtc::kVideoCodecH264, std::make_unique<OpenH264Encoder>(),
+      std::move(hardware), std::move(retry));
 }
 std::unique_ptr<Encoder> CreateDesktopAv1Encoder(
     std::unique_ptr<Encoder> software,

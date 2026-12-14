@@ -6,7 +6,7 @@ import sys
 import tempfile
 import zlib
 
-src, build, output, depfile = map(lambda p: Path(p).resolve(), sys.argv[1:])
+src, build, output, depfile = map(lambda p: Path(p).resolve(), sys.argv[1:5])
 sys.path.insert(0, str(src / "remote_desktop/tools"))
 from binary_notices import NOTICE_FILES, write_notices
 
@@ -47,7 +47,7 @@ gn = src / "buildtools" / host / ("gn" + suffix)
 ninja = src / "third_party/ninja" / ("ninja" + suffix)
 with tempfile.TemporaryDirectory(dir=output.parent, prefix="notices-") as temporary:
     dest = Path(temporary)
-    deps = write_notices(src, build, dest, str(gn), str(ninja), ["wRDHost", "wRDViewer"])
+    deps = write_notices(src, build, dest, str(gn), str(ninja), sys.argv[5:])
     documents = [(dest / name).read_bytes() for name in NOTICE_FILES]
 parser = PlainText()
 parser.feed(documents[2].decode("utf-8"))

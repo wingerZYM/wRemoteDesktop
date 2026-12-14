@@ -1,5 +1,5 @@
 #pragma once
 
 namespace remote_desktop {
-int RunLinuxViewer(int argc, char** argv);
+int RunLinuxViewerSession(bool child);
 }  // namespace remote_desktop

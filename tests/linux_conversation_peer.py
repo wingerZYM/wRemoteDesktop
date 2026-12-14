@@ -130,7 +130,7 @@ def pick_file(viewer, keys, title, path, sending):
 
 def main(binary, profile):
     env = dict(os.environ, GDK_BACKEND='x11', GTK_IM_MODULE='simple')
-    viewer = subprocess.Popen([binary, '--viewer-session', '--signaling-config=' + profile],
+    viewer = subprocess.Popen([binary, '--desktop-session', '--role=viewer', '--signaling-config=' + profile],
                               stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE,
                               env=env)

@@ -18,6 +18,151 @@ D2D1_BITMAP_PROPERTIES1 BitmapProperties(D2D1_BITMAP_OPTIONS options) {
 D2dRenderer::D2dRenderer() = default;
 D2dRenderer::~D2dRenderer() = default;
 
+void D2dRenderer::Reset() {
+  source_.Reset();
+  context_.Reset();
+  processor_.Reset();
+  enumerator_.Reset();
+  video_context_.Reset();
+  video_.Reset();
+  video_device_.Reset();
+  swap_chain_.Reset();
+  target_size_ = {};
+  uploaded_frame_ = 0;
+}
+
+HRESULT D2dRenderer::InitializeVideo(HWND hwnd,
+                                     ID3D11Device* device,
+                                     const D3D11_TEXTURE2D_DESC& input,
+                                     const RECT& client) {
+  using Microsoft::WRL::ComPtr;
+  Reset();
+  video_device_ = device;
+  ComPtr<ID3D11DeviceContext> context;
+  device->GetImmediateContext(&context);
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIFactory> factory;
+  if (FAILED(video_device_.As(&video_)) ||
+      FAILED(context.As(&video_context_)) || FAILED(video_device_.As(&dxgi)) ||
+      FAILED(dxgi->GetAdapter(&adapter)) ||
+      FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+    return E_NOINTERFACE;
+  }
+
+  D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+  content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+  content.InputFrameRate = content.OutputFrameRate = {30, 1};
+  content.InputWidth = input.Width;
+  content.InputHeight = input.Height;
+  content.OutputWidth = client.right;
+  content.OutputHeight = client.bottom;
+  content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+  HRESULT hr = video_->CreateVideoProcessorEnumerator(&content, &enumerator_);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  hr = video_->CreateVideoProcessor(enumerator_.Get(), 0, &processor_);
+  if (FAILED(hr)) {
+    return hr;
+  }
+
+  DXGI_SWAP_CHAIN_DESC desc{};
+  desc.BufferDesc.Format = kFormat;
+  desc.BufferDesc.Width = client.right;
+  desc.BufferDesc.Height = client.bottom;
+  desc.SampleDesc.Count = 1;
+  desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  desc.BufferCount = 1;
+  desc.OutputWindow = hwnd;
+  desc.Windowed = TRUE;
+  desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+  hr = factory->CreateSwapChain(device, &desc, &swap_chain_);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  hr = factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  input_size_ = {input.Width, input.Height};
+  target_size_ = {content.OutputWidth, content.OutputHeight};
+  auto* processor = processor_.Get();
+  video_context_->VideoProcessorSetStreamAutoProcessingMode(processor, 0,
+                                                            FALSE);
+  video_context_->VideoProcessorSetStreamFrameFormat(
+      processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+  D3D11_VIDEO_COLOR background{};
+  background.RGBA.A = 1.f;
+  video_context_->VideoProcessorSetOutputBackgroundColor(processor, FALSE,
+                                                         &background);
+  return S_OK;
+}
+
+HRESULT D2dRenderer::PaintNv12(HWND hwnd,
+                               const RECT& video,
+                               ID3D11Texture2D* texture,
+                               int width,
+                               int height) {
+  using Microsoft::WRL::ComPtr;
+  RECT client{};
+  if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client) ||
+      IsRectEmpty(&video)) {
+    return S_FALSE;
+  }
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  if (desc.Format != DXGI_FORMAT_NV12 || width <= 0 || height <= 0 ||
+      static_cast<UINT>(width) > desc.Width ||
+      static_cast<UINT>(height) > desc.Height) {
+    return E_INVALIDARG;
+  }
+  ComPtr<ID3D11Device> device;
+  texture->GetDevice(&device);
+  if (!swap_chain_ || device.Get() != video_device_.Get() ||
+      input_size_.width != desc.Width || input_size_.height != desc.Height ||
+      target_size_.width != static_cast<UINT>(client.right) ||
+      target_size_.height != static_cast<UINT>(client.bottom)) {
+    HRESULT hr = InitializeVideo(hwnd, device.Get(), desc, client);
+    if (FAILED(hr)) {
+      return hr;
+    }
+  }
+  ComPtr<ID3D11VideoProcessorInputView> input;
+  D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in_desc{};
+  in_desc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+  HRESULT hr = video_->CreateVideoProcessorInputView(texture, enumerator_.Get(),
+                                                     &in_desc, &input);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  ComPtr<ID3D11Texture2D> back;
+  hr = swap_chain_->GetBuffer(0, IID_PPV_ARGS(&back));
+  if (FAILED(hr)) {
+    return hr;
+  }
+  ComPtr<ID3D11VideoProcessorOutputView> output;
+  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC out_desc{};
+  out_desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+  hr = video_->CreateVideoProcessorOutputView(back.Get(), enumerator_.Get(),
+                                              &out_desc, &output);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  // Exclude decoder padding, e.g. 1088 rows for a 1080-line picture.
+  RECT source{0, 0, width, height};
+  video_context_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE,
+                                                    &source);
+  video_context_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE,
+                                                  &video);
+  D3D11_VIDEO_PROCESSOR_STREAM stream{};
+  stream.Enable = TRUE;
+  stream.pInputSurface = input.Get();
+  hr = video_context_->VideoProcessorBlt(processor_.Get(), output.Get(), 0, 1,
+                                         &stream);
+  return FAILED(hr) ? hr : swap_chain_->Present(0, 0);
+}
+
 HRESULT D2dRenderer::Initialize(HWND hwnd) {
   DXGI_SWAP_CHAIN_DESC desc{};
   desc.BufferDesc.Format = kFormat;
@@ -97,6 +242,9 @@ HRESULT D2dRenderer::Paint(HWND hwnd,
   if (!GetClientRect(hwnd, &client) || IsRectEmpty(&client) ||
       IsRectEmpty(&video)) {
     return S_FALSE;
+  }
+  if (video_device_) {
+    Reset();
   }
   if (!context_) {
     HRESULT hr = Initialize(hwnd);

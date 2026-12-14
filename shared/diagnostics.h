@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <string_view>
@@ -8,6 +9,13 @@
 
 #include "base/files/file_path.h"
 #include "base/time/time.h"
+#include "remote_desktop/shared/video_sample.h"
+
+namespace remote_desktop {
+struct VideoFeedback;
+struct VideoTuning;
+struct HostLoad;
+}
 
 namespace remote_desktop::diagnostics {
 
@@ -16,6 +24,10 @@ namespace remote_desktop::diagnostics {
 struct Event {
   double unix_ms;
   std::string name;
+};
+struct VideoRecord {
+  double unix_ms;
+  std::string json;
 };
 struct Snapshot {
   Snapshot();
@@ -31,6 +43,7 @@ struct Snapshot {
   double captured_ms = 0;
   std::map<std::string, std::string> fields;
   std::vector<Event> events;
+  std::deque<VideoRecord> video_samples;
 };
 struct Bundle {
   Bundle();
@@ -54,9 +67,42 @@ std::string WireSnapshot();
 std::string PeerSnapshot();
 bool ImportPeer(std::string_view message);
 Snapshot Read();
+void VideoViewportSample(int desktop_w,
+                         int desktop_h,
+                         int viewer_w,
+                         int viewer_h,
+                         double scale_ms);
+void WebrtcVideoRate(uint32_t target_bps, uint32_t adjusted_bps);
+void VideoToolboxRate(int applied_bps);
 void ReceivedFrame(int width, int height);
 void PaintedFrame(std::string_view renderer, uint64_t serial);
-void EncodedFrame(size_t bytes, int width, int height);
+void EncodedFrame(size_t bytes,
+                  int width,
+                  int height,
+                  bool key_frame = false,
+                  bool stream_changed = false);
+void EncoderRequest(int bps);
+EncodedTotals ReadEncodedTotals();
+// Returns a local, allowlisted replay record. Empty on a stale sample.
+std::string RecordVideoInterval(const VideoReading& reading,
+                                const std::optional<VideoInterval>& interval);
+void DeviceFeedback(const VideoFeedback& feedback, const VideoTuning& tuning,
+                    std::string_view reason, const HostLoad& load);
+void ClearAdaptation();
+void ClearFeedback();
+void Adaptation(std::string_view reason,
+                bool write,
+                uint32_t epoch,
+                int hard,
+                int proposed,
+                int applied,
+                bool ok,
+                int baseline,
+                int excess,
+                int retry,
+                bool encoder_moving,
+                bool capture_moving,
+                uint64_t refined);
 void VideoTiming(int bytes, double rtt_ms, double capture_ms, double encode_ms);
 
 // All files are constructed from one frozen snapshot. No raw log or arbitrary

@@ -11,6 +11,5 @@ namespace remote_desktop::l10n {
 void WatchGtkLanguage(GtkWidget* owner, std::function<void()> update);
 void InstallGtkLauncherMenu(GtkWindow* window,
                             GtkWidget* content,
-                            Id caption_id,
                             std::function<void()> update);
 }  // namespace remote_desktop::l10n

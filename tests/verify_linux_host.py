@@ -65,7 +65,7 @@ def verify(hwnd, peer, profile, mode):
         status = value(hwnd, 2105)
         if status.startswith("已显示远程桌面 "):
             return status
-        if value(hwnd, 2102) == "连接":
+        if value(hwnd, 2102) in ("连接", "连接对方"):
             raise RuntimeError(status)
 
     events = output(peer)

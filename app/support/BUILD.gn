@@ -4,6 +4,7 @@ action("generate_notices") {
   outputs = [ "$target_gen_dir/notices.cc" ]
   depfile = "$target_gen_dir/notices.d"
   args = rebase_path([ "//", root_build_dir, outputs[0], depfile ], root_build_dir)
+  args += [ "wRemoteDesktop" ]
 }
 source_set("notices") {
   sources = [ "notices.h", "$target_gen_dir/notices.cc" ]

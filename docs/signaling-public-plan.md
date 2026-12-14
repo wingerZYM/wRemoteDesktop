@@ -18,6 +18,8 @@ wRDSignaling 负责 Host 建房、一次性协助码领取、会话信令及短�
 stun:assist.example.org:3478,turn:assist.example.org:3478?transport=udp,turn:assist.example.org:3478?transport=tcp,turns:assist.example.org:443?transport=tcp
 ```
 
+公网与局域网测试节点均使用发行版提供的 coturn，保留原版队列门限。在 Linux 服务端加载 `tcp_bbr`，将 `net.ipv4.tcp_congestion_control` 持久化为 `bbr`。建连后用 `ss -tin` 核对服务端对应 TCP 连接的实际算法。UDP 中继不使用 TCP 拥塞控制。
+
 1. 创建专用系统用户和组 `wrd-signaling`，将程序安装到 `/usr/local/lib/wrd/wRDSignaling`，将改好域名的系统单元安装到 `/etc/systemd/system/wrd-signaling.service`。
 2. 参照[服务端配置示例](../services/signaling/signaling.conf.example)创建 `/etc/wrd/signaling.conf`，设置 `TURN_SECRET` 为与 coturn 的 `static-auth-secret` 相同的随机密钥（至少 32 个字符）。配置文件由 root 持有、服务组只读（0640）。入口证书和密钥由 TLS 后端读取。
 3. 检查 HAProxy、Nginx 和 coturn 的配置，启用各入口。执行 `systemctl daemon-reload` 和 `systemctl enable --now wrd-signaling.service`。单元会创建信令状态和日志目录。

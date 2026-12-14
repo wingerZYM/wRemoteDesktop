@@ -3,7 +3,30 @@
 #include <utility>
 
 #include "remote_desktop/shared/invitation.h"
+#include "remote_desktop/shared/video_rate.h"
 #include "remote_desktop/viewer/viewport.h"
+
+namespace {
+using remote_desktop::VideoRates;
+using remote_desktop::VideoSendRates;
+constexpr int kLegacy = remote_desktop::kLegacyVideoMinBps;
+
+// Direct, UDP, legacy Viewer, asymmetric TCP, lower server and viewport caps.
+static_assert(VideoSendRates(false, "tcp", 2000, kLegacy, {}) ==
+              VideoRates{kLegacy, 100000000, 0});
+static_assert(VideoSendRates(true, "udp", 0, kLegacy, {}) ==
+              VideoRates{kLegacy, 12000000, 0});
+static_assert(VideoSendRates(true, "tcp", 12000, kLegacy, {}) ==
+              VideoRates{0, 5500000, 3000000});
+static_assert(VideoSendRates(true, "udp", 12000, 0, 5500000) ==
+              VideoRates{0, 5500000, 3000000});
+static_assert(VideoSendRates(true, "tls", 1500, kLegacy, {}) ==
+              VideoRates{0, 1500000, 1500000});
+static_assert(VideoSendRates(true, "ssltcp", 12000, 0, 900000) ==
+              VideoRates{0, 900000, 900000});
+static_assert(VideoSendRates(true, "udp", 5000, kLegacy, {}) ==
+              VideoRates{0, 5000000, 0});
+}  // namespace
 
 int main() {
   const remote_desktop::Invitation sample{{"192.168.1.7", "127.0.0.1"}, 23456,

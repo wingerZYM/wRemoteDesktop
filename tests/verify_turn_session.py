@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from signaling_fixture import post
+from signaling_fixture import windows_client, post
 from verify_apps import DEFAULT_BIN, support_code, user, value, wait, window
 
 
@@ -14,7 +14,7 @@ def verify(bin_dir, output):
     route_log = output / "route.log"
     input_log = output / "input.log"
     profile = bin_dir / "signaling.conf"
-    host = subprocess.Popen([bin_dir / "wRDHost.exe", f"--route-log={route_log}"])
+    host = subprocess.Popen([windows_client(bin_dir, "host"), "--role=host", f"--route-log={route_log}"])
     hwnd = None
     challenge = None
     try:
