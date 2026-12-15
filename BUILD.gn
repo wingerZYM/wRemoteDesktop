@@ -100,7 +100,7 @@ if (is_win) {
 } else if (is_linux) {
   import("//build/config/linux/pkg_config.gni")
   assert(!icu_use_data_file || _embed_compressed_icu,
-         "Linux Viewer needs embedded ICU.")
+         "Linux sessions need embedded ICU.")
 
   pkg_config("gtk3") {
     packages = [
@@ -123,131 +123,93 @@ if (is_win) {
   }
 }
 
-foreach(role,
-        [
-          "Host",
-          "Viewer",
-        ]) {
-  app_name = "wRD" + role
-  if (is_mac) {
-    mac_app_bundle(app_name) {
-      info_plist = "app/mac/Info.plist"
-      extra_substitutions = [ "WRD_PRODUCT_VERSION=$_product_version" ]
-      configs += [ ":product_version" ]
-      defines = [ "WRD_PROGRAM_NAME=\"$app_name\"" ]
-      sources = [ "app/mac/main.mm" ]
-      deps = [
-        ":app_icon",
-        "//base:compiler_specific",
-        "//remote_desktop/app:shell",
-      ]
-      frameworks = [ "AppKit.framework" ]
-      if (wrd_mac_sign_after_link && host_os == "linux" &&
-          current_cpu == "arm64") {
-        ldflags = [ "-Wl,-no_adhoc_codesign" ]
-      }
-      if (role == "Host") {
-        defines += [ "REMOTE_DESKTOP_HOST" ]
-        sources += [ "app/mac/host_app.mm" ]
-        deps += [
-          ":session_icu",
-          "//base",
-          "//remote_desktop/host/mac:host_core",
-          "//remote_desktop/shared:upload",
-          "//remote_desktop/shared:runtime",
-        ]
-        deps += [ "//remote_desktop/host/mac:resources" ]
-      } else {
-        sources += [ "app/mac/viewer_app.mm" ]
-        deps += [
-          ":session_icu",
-          "//base",
-          "//remote_desktop/shared:runtime",
-          "//remote_desktop/viewer:viewer_core",
-        ]
-      }
+if (is_mac) {
+  mac_app_bundle("wRemoteDesktop") {
+    info_plist = "app/mac/Info.plist"
+    extra_substitutions = [ "WRD_PRODUCT_VERSION=$_product_version" ]
+    configs += [ ":product_version" ]
+    defines = [ "WRD_PROGRAM_NAME=\"wRemoteDesktop\"" ]
+    sources = [ "app/mac/main.mm" ]
+    deps = [
+      ":app_icon",
+      "//base:compiler_specific",
+      "//remote_desktop/app:mac_launcher",
+      "//remote_desktop/host/mac:host_core",
+      "//remote_desktop/host/mac:resources",
+      "//remote_desktop/viewer:viewer_core",
+    ]
+    if (wrd_mac_sign_after_link && host_os == "linux" &&
+        current_cpu == "arm64") {
+      ldflags = [ "-Wl,-no_adhoc_codesign" ]
     }
-  } else {
-    executable(app_name) {
-      configs += [ ":product_version" ]
-      if (is_win && _embed_compressed_icu) {
-        configs -= [ "//build/config/compiler:thinlto_optimize_default" ]
-        configs += [ "//build/config/compiler:thinlto_optimize_max" ]
+  }
+} else {
+  executable("wRemoteDesktop") {
+    configs += [ ":product_version" ]
+    if (is_win && _embed_compressed_icu) {
+      configs -= [ "//build/config/compiler:thinlto_optimize_default" ]
+      configs += [ "//build/config/compiler:thinlto_optimize_max" ]
+    }
+    defines = [ "WRD_PROGRAM_NAME=\"wRemoteDesktop\"" ]
+    if (is_linux) {
+      configs += [ ":gtk3" ]
+      sources = [
+        "app/linux/host_app.cc",
+        "app/linux/host_app.h",
+        "app/linux/launcher.cc",
+        "app/linux/launcher.h",
+        "app/linux/main.cc",
+        "app/linux/viewer_app.cc",
+        "app/linux/viewer_app.h",
+      ]
+      deps = [
+        ":session_icu",
+        "//base",
+        "//remote_desktop/app:shell",
+        "//remote_desktop/host/linux:host_core",
+        "//remote_desktop/shared:gtk_conversation",
+        "//remote_desktop/shared:runtime",
+        "//remote_desktop/viewer:viewer_core",
+      ]
+    } else {
+      sources = [
+        "app/win/app.cc",
+        "app/win/app.rc",
+        "app/win/version.rc",
+      ]
+      deps = [
+        ":session_icu",
+        "//base",
+        "//remote_desktop/app:shell",
+        "//remote_desktop/shared:runtime",
+        "//remoting/host/win:dpi_aware_exe_manifest",
+      ]
+      configs += [ "//build/config/win:windowed" ]
+      configs -= [ "//build/config/win:console" ]
+      libs = [
+        "comctl32.lib",
+        "gdiplus.lib",
+        "user32.lib",
+        "gdi32.lib",
+      ]
+      defines += host_predefines + [ "REMOTING_HOST_BINARY=BINARY_CORE", "WRD_UNIFIED_CLIENT" ]
+      if (wrd_windows_h264) {
+        defines += [ "WRD_WINDOWS_HARDWARE_ENCODING" ]
+        deps += [ "//remote_desktop/host/win/h264:rate_control" ]
       }
-      defines = [ "WRD_PROGRAM_NAME=\"$app_name\"" ]
-      if (is_linux) {
-        sources = [ "app/linux/main.cc" ]
-        deps = [
-          "//base:compiler_specific",
-          "//remote_desktop/app:shell",
-        ]
-        configs += [ ":gtk3" ]
-        if (role == "Host") {
-          defines += [ "REMOTE_DESKTOP_HOST" ]
-          sources += [
-            "app/linux/host_app.cc",
-            "app/linux/host_app.h",
-          ]
-          deps += [
-            ":session_icu",
-            "//base",
-            "//remote_desktop/host/linux:host_core",
-            "//remote_desktop/shared:gtk_conversation",
-            "//remote_desktop/shared:runtime",
-          ]
-        } else {
-          sources += [
-            "app/linux/viewer_app.cc",
-            "app/linux/viewer_app.h",
-          ]
-          deps += [
-            ":session_icu",
-            "//base",
-            "//remote_desktop/shared:runtime",
-            "//remote_desktop/viewer:viewer_core",
-          ]
-        }
-      } else {
-        sources = [
-          "app/win/app.cc",
-          "app/win/app.rc",
-          "app/win/version.rc",
-        ]
-        deps = [
-          ":session_icu",
-          "//base",
-          "//remote_desktop/app:shell",
-          "//remote_desktop/shared:runtime",
-          "//remoting/host/win:dpi_aware_exe_manifest",
-        ]
-        configs += [ "//build/config/win:windowed" ]
-        configs -= [ "//build/config/win:console" ]
-        libs = [
-          "comctl32.lib",
-          "user32.lib",
-          "gdi32.lib",
-        ]
-        if (role == "Host") {
-          defines += host_predefines + [
-                      "REMOTE_DESKTOP_HOST",
-                      "REMOTING_HOST_BINARY=BINARY_CORE",
-                    ]
-          if (wrd_windows_h264) {
-            defines += [ "WRD_WINDOWS_HARDWARE_ENCODING" ]
-            deps += [ "//remote_desktop/host/win/h264:accelerator" ]
-          }
-          sources += [ "app/win/host_launcher_view.cc", "app/win/host_launcher_view.h" ]
-          sources += get_target_outputs(":host_resources")
-          deps += [
-            ":host_resources",
-            "//remote_desktop/host:host_core",
-            # Cursor resources have no symbols for the linker to look up.
-            "//ui/resources:ui_unscaled_resources_grd",
-          ]
-        } else {
-          deps += [ "//remote_desktop/viewer:viewer_core" ]
-        }
-      }
+      sources += [
+        "app/win/launcher_art.cc",
+        "app/win/launcher_view.cc",
+        "app/win/launcher_view.h",
+      ]
+      sources += get_target_outputs(":host_resources")
+      deps += [
+        ":host_resources",
+        "//remote_desktop/host:host_core",
+        "//remote_desktop/viewer:viewer_core",
+        # Cursor resources have no symbols for the linker to look up.
+        "//ui/resources:ui_unscaled_resources_grd",
+      ]
     }
   }
 }
@@ -279,10 +241,7 @@ if (is_win || is_linux) {
 }
 
 group("remote_desktop") {
-  deps = [
-    ":wRDHost",
-    ":wRDViewer",
-  ]
+  deps = [ ":clients" ]
   if (is_win || is_linux) {
     deps += [ ":wRDSignaling" ]
   }
@@ -291,12 +250,19 @@ group("remote_desktop") {
 group("tests") {
   testonly = true
   deps = [
+    "//remote_desktop/tests:adaptive_video_test",
+    "//remote_desktop/tests:diagnostics_test",
+    "//remote_desktop/tests:video_feedback_test",
     "//remote_desktop/tests:desktop_core_test",
+    "//remote_desktop/tests:video_rate_replay_test",
     "//remote_desktop/tests:host_launcher_test",
     "//remote_desktop/tests:viewer_launcher_test",
   ]
   if (is_mac || is_linux) {
-    deps += [ "//remote_desktop/tests:posix_audio_device_test" ]
+    deps += [
+      "//remote_desktop/tests:mac_launch_options_test",
+      "//remote_desktop/tests:posix_audio_device_test",
+    ]
   }
   if (is_mac) {
     deps += [
@@ -305,10 +271,14 @@ group("tests") {
       "//remote_desktop/tests:mac_host_clipboard_test",
       "//remote_desktop/tests:mac_host_launcher_test",
       "//remote_desktop/tests:mac_host_permissions_test",
+      "//remote_desktop/tests:mac_viewport_test",
       "//remote_desktop/tests:mac_sharing_language_test",
       "//remote_desktop/tests:mac_viewer_disconnect_test",
       "//remote_desktop/tests:mac_viewer_paint_test",
     ]
+  }
+  if (is_linux) {
+    deps += [ "//remote_desktop/tests:host_video_test" ]
   }
   if (is_linux && wrd_linux_hardware_encoding) {
     deps += [ "//remote_desktop/tests:linux_host_codec_test" ]
@@ -321,6 +291,7 @@ group("tests") {
   }
   if (is_win || is_linux || is_mac) {
     deps += [
+      "//remote_desktop/tests:data_channel_test",
       "//remote_desktop/tests:session_icu_test",
       "//remote_desktop/tests:upload_peer_test",
       "//remote_desktop/tests:viewer_display_test",
@@ -337,6 +308,7 @@ group("tests") {
   }
   if (is_win) {
     deps += [
+      "//remote_desktop/tests:viewer_feedback_test",
       "//remote_desktop/tests:viewer_paint_test",
       "//remote_desktop/tests:win_clipboard_test",
       "//remote_desktop/tests:win_upload_test",
@@ -349,14 +321,13 @@ group("tests") {
       "//remote_desktop/tests:gtk_sharing_language_test",
       "//remote_desktop/tests:turn_socket_probe",
       "//remote_desktop/tests:gtk_viewer_input_test",
+      "//remote_desktop/tests:wayland_input_queue_test",
       "//remote_desktop/tests:gtk_viewer_launcher_fixture",
       "//remote_desktop/tests:gtk_viewer_paint_test",
     ]
   }
 }
 
-# One root keeps both clients reachable with GN versions that retain only the
-# final --root-pattern option during regeneration.
 group("clients") {
-  deps = [ ":wRDHost", ":wRDViewer" ]
+  deps = [ ":wRemoteDesktop" ]
 }

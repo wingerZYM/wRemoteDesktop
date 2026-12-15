@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "remote_desktop/app/mac/host_app.h"
+#include "remote_desktop/app/mac/launcher.h"
 #include "remote_desktop/host/mac/host_platform.h"
 
 #include "base/base_paths_mac.h"
@@ -91,6 +91,6 @@ int main(int argc, char** argv) {
       return 77;
     }
     dispatch_async(dispatch_get_main_queue(), ^{ CheckPermissionsButton(); });
-    return remote_desktop::RunMacHost(argc, argv);
+    return remote_desktop::RunMacDesktop(argc, argv, remote_desktop::MacRole::kHost);
   }
 }

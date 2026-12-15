@@ -1,3 +1,5 @@
+import("//remote_desktop/host/win/h264/options.gni")
+
 source_set("viewport") {
   sources = [
     "viewport.cc",
@@ -6,6 +8,14 @@ source_set("viewport") {
 }
 
 if (is_win || is_linux || is_mac) {
+  source_set("decoder_formats") {
+    sources = [
+      "decoder_formats.cc",
+      "decoder_formats.h",
+    ]
+    public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+  }
+
   source_set("display_selection") {
     sources = [
       "display_selection.cc",
@@ -18,7 +28,15 @@ if (is_win || is_linux || is_mac) {
     script = "prepare_client.py"
     client = "//remoting/client/common"
     protocol = "//remoting/protocol"
-    ftl = "//remoting/signaling/ftl_signal_strategy.cc"
+    # Apply both lifetime hooks to one FtlSignalStrategy implementation.
+    if (is_win) {
+      deps = [ "//remote_desktop/host:prepare_host" ]
+    } else if (is_mac) {
+      deps = [ "//remote_desktop/host/mac:prepare_lifetime" ]
+    } else {
+      deps = [ "//remote_desktop/host/linux:prepare_lifetime" ]
+    }
+    ftl = get_label_info(deps[0], "target_gen_dir") + "/host_ftl_signal_strategy.cc"
     inputs = [
       ftl,
       "$client/remoting_client.cc",
@@ -40,6 +58,17 @@ if (is_win || is_linux || is_mac) {
       rebase_path(target_gen_dir, root_build_dir),
       rebase_path(ftl, root_build_dir),
     ]
+    if (is_win && wrd_windows_h264) {
+      inputs += [
+        "$protocol/webrtc_video_renderer_adapter.cc",
+        "$protocol/webrtc_video_renderer_adapter.h",
+      ]
+      outputs += [
+        "$target_gen_dir/viewer_video_adapter.cc",
+        "$target_gen_dir/viewer_video_adapter.h",
+      ]
+      args += [ "--native-video" ]
+    }
   }
 
   if (is_linux) {
@@ -136,6 +165,7 @@ if (is_win || is_linux || is_mac) {
       "//remote_desktop/shared:runtime",
       "//remote_desktop/shared:session_transport",
       "//remote_desktop/shared:signaling_url_loader",
+      "//remote_desktop/shared:video_viewport",
       "//remote_desktop/shared:upload",
       "//remoting/base",
       "//remoting/proto",
@@ -152,8 +182,19 @@ if (is_win || is_linux || is_mac) {
       sources += [
         "win/audio_player.cc",
         "win/audio_player.h",
+        "win/quality_menu.h",
+        "win/video_feedback.cc",
+        "win/video_feedback.h",
         "win/viewer_window.cc",
       ]
+      if (wrd_windows_h264) {
+        defines = [ "WRD_NATIVE_VIDEO" ]
+        sources += [ "$target_gen_dir/viewer_video_adapter.cc" ]
+        deps += [
+          "//remote_desktop/viewer/win/h264:decoder",
+          "//third_party/libyuv",
+        ]
+      }
       libs = [ "winmm.lib" ]
       deps += [
         ":viewer_paint",

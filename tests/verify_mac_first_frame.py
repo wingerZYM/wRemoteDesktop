@@ -15,11 +15,11 @@ from verify_host_disconnect import consent_window
 
 @contextmanager
 def mac_viewer(args):
-    with staged_mac_app(args, "wRDViewer") as (command, binary):
+    with staged_mac_app(args) as (command, binary):
         def run(code, profile):
             subprocess.run(command("cat > signaling.conf"),
                            input=profile.read_bytes(), timeout=20, check=True)
-            result = subprocess.run(command(f"{binary} --first-frame"),
+            result = subprocess.run(command(f"{binary} --role=viewer --first-frame"),
                                     input=(code + "\n").encode("ascii"),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=150)
             # Remoting logs signaling payloads to stderr. Only expose startup failures.
@@ -45,7 +45,7 @@ def main():
     with mac_viewer(args) as run, tempfile.TemporaryDirectory() as tmp, broker(
             args.signaling_bin.resolve(), Path(tmp),
             options=("--listen-address=" + args.address, "--advertise-host=" + args.address)) as profile:
-        host = subprocess.Popen([str(args.host.resolve()), f"--signaling-config={profile}"])
+        host = subprocess.Popen([str(args.host.resolve()), "--role=host", f"--signaling-config={profile}"])
         hwnd = None
         stop = threading.Event()
         consent = threading.Event()

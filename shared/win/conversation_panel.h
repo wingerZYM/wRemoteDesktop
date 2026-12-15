@@ -24,6 +24,7 @@ class ConversationPanel {
   bool Controls();
   void UpdateFonts(UINT dpi);
   void Hide();
+  void Reveal(bool activate);
   struct Row {
     Row();
     ~Row();
@@ -41,9 +42,9 @@ class ConversationPanel {
   void LayoutHistory();
   void PositionRows();
   void ScrollTo(int position);
-  void PaintHistory();
-  static LRESULT CALLBACK
-      HistoryProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+  void InvalidateHistory();
+  void PaintHistory(HDC dc, const RECT& dirty);
+  static LRESULT CALLBACK HistoryProc(HWND, UINT, WPARAM, LPARAM);
   void Send();
   void Editing(bool focused);
   std::map<uint64_t, Row> rows_;

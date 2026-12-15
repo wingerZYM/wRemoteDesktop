@@ -1,5 +1,5 @@
 #pragma once
 
 namespace remote_desktop {
-int RunMacViewer(int argc, char** argv);
-}
+int RunMacViewerSession(bool child, bool first_frame);
+}  // namespace remote_desktop

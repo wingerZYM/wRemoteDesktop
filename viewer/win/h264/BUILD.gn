@@ -3,11 +3,13 @@ source_set("decoder") {
   sources = [
     "decode_surface.cc",
     "decode_surface.h",
+    "native_frame.h",
     "decoder.cc",
     "decoder.h",
   ]
   deps = [
     "//base",
+    "//remote_desktop/viewer:decoder_formats",
     "//media",
     "//remote_desktop/shared:runtime",
     "//third_party/libyuv",

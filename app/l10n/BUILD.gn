@@ -12,6 +12,7 @@ source_set("l10n") {
   deps = [ "//base", "//remote_desktop/app/support:notices" ]
   if (is_linux) {
     sources += [
+      "../linux/launcher_style.h",
       "gtk_language.cc",
       "gtk_language.h",
       "../support/gtk_ui.cc",
@@ -30,7 +31,7 @@ source_set("l10n") {
     ]
   }
   if (is_win) {
-    sources += [ "../support/win_ui.cc" ]
+    sources += [ "../support/win_ui.cc", "../../shared/win/resource_ids.h" ]
     libs = [ "comctl32.lib", "ole32.lib", "shell32.lib", "user32.lib", "gdi32.lib" ]
   }
 }

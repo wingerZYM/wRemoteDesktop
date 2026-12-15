@@ -1,22 +1,16 @@
 #include "remote_desktop/viewer/mac/codec/decoder.h"
 
-#include <algorithm>
 #include <utility>
 
 #include "base/command_line.h"
 #include "base/memory/raw_ptr.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #include "remote_desktop/viewer/mac/codec/vt_session.h"
 #include "third_party/webrtc/modules/video_coding/include/video_error_codes.h"
 
 namespace remote_desktop {
 namespace {
-webrtc::SdpVideoFormat H264Main() {
-  return webrtc::SdpVideoFormat("H264", {{"packetization-mode", "1"},
-                                         {"level-asymmetry-allowed", "1"},
-                                         {"profile-level-id", "4d0033"}});
-}
-
 class MacDecoder final : public webrtc::VideoDecoder,
                          private webrtc::DecodedImageCallback {
  public:
@@ -165,6 +159,9 @@ class Factory final : public webrtc::VideoDecoderFactory {
           std::optional<unsigned> lose_after)
       : builtin_(std::move(builtin)),
         lose_after_(lose_after),
+        h264_support_(VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+                          ? H264DecodeSupport::kHardware
+                          : H264DecodeSupport::kSoftware),
         h264_only_(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
                        "viewer-video-codec") == "h264") {
     if (h264_only_) {
@@ -172,27 +169,13 @@ class Factory final : public webrtc::VideoDecoderFactory {
     }
   }
   std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
-    if (h264_only_) {
-      return {H264Main()};
-    }
-    auto formats = builtin_->GetSupportedFormats();
-    const auto h264 = H264Main();
-    std::erase_if(formats, [&](const auto& f) { return f.IsSameCodec(h264); });
-    const auto av1 = std::ranges::find_if(formats, [](const auto& f) {
-      return f.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0());
-    });
-    auto pos = formats.begin();
-    if (av1 != formats.end()) {
-      std::rotate(pos, av1, std::next(av1));
-      ++pos;
-    }
-    formats.insert(pos, h264);
-    return formats;
+    return DesktopDecoderFormats(builtin_->GetSupportedFormats(), h264_support_,
+                                 h264_only_);
   }
   std::unique_ptr<webrtc::VideoDecoder> Create(
       const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override {
-    if (format.IsSameCodec(H264Main())) {
+    if (format.IsSameCodec(DesktopH264Format())) {
       return std::make_unique<MacDecoder>(false, nullptr, lose_after_);
     }
     if (h264_only_) {
@@ -209,6 +192,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
  private:
   std::unique_ptr<webrtc::VideoDecoderFactory> builtin_;
   const std::optional<unsigned> lose_after_;
+  const H264DecodeSupport h264_support_;
   const bool h264_only_;
 };
 }  // namespace

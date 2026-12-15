@@ -15,12 +15,13 @@ def run(binaries, config):
                LC_ALL="C.UTF-8", GTK_A11Y="1", NO_AT_BRIDGE="0",
                GDK_BACKEND="x11", XDG_SESSION_TYPE="x11")
     pref = config / "wRD" / "language"
-    version = subprocess.check_output([binaries / "wRDViewer", "--version"],
-                                      text=True).split()[1]
+    binary = binaries / "wRemoteDesktop"
 
-    def frame(process, title):
-        return wait(lambda: window(process, title + " v" + version, with_chromium=True),
-                    f"Missing window {title}")
+    def frame(process, menu):
+        root = wait(lambda: window(process, "wRemoteDesktop"), "Missing launcher")
+        wait(lambda: any(n.get_name() == menu for n in descendants(root)),
+             f"Missing {menu}")
+        return root
 
     def find(root, role, name=None):
         return next((node for node in descendants(root) if node.get_role() == role and
@@ -30,7 +31,7 @@ def run(binaries, config):
         bar = find(root, Atspi.Role.MENU_BAR)
         assert bar and not find(root, Atspi.Role.COMBO_BOX), "Expected a menu bar without a language combo box"
         settings = bar.get_child_at_index(0)
-        assert settings.get_name() in ("设置", "Settings") and settings.do_action(0)
+        assert settings.get_name() in ("菜单", "Menu") and settings.do_action(0)
         language = settings.get_child_at_index(0)
         assert "Language" in language.get_name() and language.do_action(0)
         def choices():
@@ -44,17 +45,17 @@ def run(binaries, config):
     def status(root, value):
         wait(lambda: find(root, Atspi.Role.LABEL, value), value)
 
-    host = subprocess.Popen([binaries / "wRDHost"], env=env)
-    viewer = subprocess.Popen([binaries / "wRDViewer"], env=env)
+    host = subprocess.Popen([binary], env=env)
+    viewer = subprocess.Popen([binary, "--role=viewer"], env=env)
     try:
-        launcher = frame(viewer, "Remote Desktop · Viewer")
-        other = frame(host, "Remote Desktop · Host")
+        launcher = frame(viewer, "Menu")
+        other = frame(host, "Menu")
         entry = find(launcher, Atspi.Role.TEXT)
         assert entry and entry.set_text_contents("123")
         status(launcher, "Enter a 12-digit code or the full invitation.")
         select(other, 1)
-        frame(host, "远程桌面 · 被控端")
-        frame(viewer, "远程桌面 · 控制端")
+        frame(host, "菜单")
+        frame(viewer, "菜单")
         status(launcher, "格式有误，请输入 12 位协助码或完整邀请。")
         assert Atspi.Text.get_text(entry, 0, -1) == "123" and pref.read_text() == "zh-CN"
 
@@ -75,8 +76,8 @@ def run(binaries, config):
                 before = children.read_text().split()
                 assert before
                 select(launcher, 2)
-                frame(viewer, "Remote Desktop · Viewer")
-                frame(host, "Remote Desktop · Host")
+                frame(viewer, "Menu")
+                frame(host, "Menu")
                 wait(lambda: button.get_name() == "Cancel connection", "Pending action lost")
                 assert children.read_text().split() == before
                 assert Atspi.Text.get_text(entry, 0, -1) == invitation
@@ -86,16 +87,16 @@ def run(binaries, config):
         status(launcher, "本次连接请求已取消。")
         viewer.terminate()
         viewer.wait(timeout=10)
-        viewer = subprocess.Popen([binaries / "wRDViewer"], env=env)
-        launcher = frame(viewer, "远程桌面 · 控制端")
+        viewer = subprocess.Popen([binary, "--role=viewer"], env=env)
+        launcher = frame(viewer, "菜单")
         select(launcher, 0)
-        frame(viewer, "Remote Desktop · Viewer")
+        frame(viewer, "Menu")
         assert pref.read_text() == "system"
-        for languages, expected in [("fr:zh_CN:en", "远程桌面 · 控制端"),
-                                    ("fr:de", "Remote Desktop · Viewer")]:
+        for languages, expected in [("fr:zh_CN:en", "菜单"),
+                                    ("fr:de", "Menu")]:
             viewer.terminate()
             viewer.wait(timeout=10)
-            viewer = subprocess.Popen([binaries / "wRDViewer"],
+            viewer = subprocess.Popen([binary, "--role=viewer"],
                                       env=dict(env, LANGUAGE=languages))
             frame(viewer, expected)
     finally:

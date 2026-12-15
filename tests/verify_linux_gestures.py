@@ -11,7 +11,7 @@ import threading
 import time
 from tempfile import TemporaryDirectory
 
-from signaling_fixture import broker, wsl_path
+from signaling_fixture import windows_client, broker, wsl_path
 from verify_apps import SRC_ROOT, child_pids, support_code, user, wait, window
 from verify_host_disconnect import consent_window
 from verify_windows_host_launcher import sharing_bar
@@ -44,7 +44,8 @@ def expect(lines, prefix, timeout=12):
 
 
 def verify(args, profile):
-    host = subprocess.Popen([args.bin / "wRDHost.exe", f"--signaling-config={profile}"])
+    host_bin = windows_client(args.bin, "host")
+    host = subprocess.Popen([host_bin, "--role=host", f"--signaling-config={profile}"])
     peer = challenge = hwnd = None
     try:
         hwnd = wait(lambda: window(host), "No Host window")
@@ -65,7 +66,7 @@ def verify(args, profile):
 
         def first_frame(attempt):
             def visible_prompt():
-                for pid in child_pids(host.pid, "wRDHost.exe"):
+                for pid in child_pids(host.pid, host_bin.name):
                     if consent_window(pid):
                         return pid
 
@@ -90,7 +91,7 @@ def verify(args, profile):
                 return current if current and current != code else None
 
             new_code = wait(renewed, "Original Host did not generate a new code", 180)
-            wait(lambda: pid not in child_pids(host.pid, "wRDHost.exe"),
+            wait(lambda: pid not in child_pids(host.pid, host_bin.name),
                  "Previous Host session child still running")
             original_window_idle()
             command("connect", code=new_code)
@@ -188,7 +189,7 @@ def verify(args, profile):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, default=SRC_ROOT / "out/remote_desktop_release")
-    parser.add_argument("--viewer", required=True, help="Absolute Linux wRDViewer path in WSL")
+    parser.add_argument("--viewer", required=True, help="Absolute Linux wRemoteDesktop path in WSL")
     parser.add_argument("--signaling-bin", type=Path, help="Directory containing the signaling service")
     parser.add_argument("--host-files", action="store_true", help="Verify customer-only actions and both file directions")
     parser.add_argument("--host-send-only", action="store_true", help="With --host-files, start with the customer's outgoing file")

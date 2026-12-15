@@ -15,6 +15,7 @@
 #include "remote_desktop/shared/linux/gstreamer/gst_stubs.h"
 #include "remote_desktop/shared/linux/gstreamer/runtime.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #include "remote_desktop/viewer/linux/codec/h264_dpb.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/webrtc/api/video/i420_buffer.h"
@@ -27,16 +28,34 @@ using webrtc::I420Buffer;
 using webrtc::VideoDecoder;
 using webrtc::VideoFrameType;
 
-webrtc::SdpVideoFormat H264Main() {
-  return webrtc::SdpVideoFormat("H264", {{"packetization-mode", "1"},
-                                         {"level-asymmetry-allowed", "1"},
-                                         {"profile-level-id", "4d0033"}});
-}
-
 bool HasH264Software() {
   // Single-threaded libav delivers the first picture of a static desktop
   // immediately. openh264dec may retain it until another access unit arrives.
   return HasGStreamerElement("avdec_h264", "libav");
+}
+
+H264DecodeSupport ProbeH264DecodeSupport(
+    const webrtc::VideoDecoderFactory& builtin) {
+  if (!HasH264Software() &&
+      !DesktopH264Format().IsCodecInList(builtin.GetSupportedFormats())) {
+    return H264DecodeSupport::kUnavailable;
+  }
+  if (!HasGStreamerElement("vah264dec", "va") ||
+      !HasGStreamerElement("h264parse", "videoparsersbad")) {
+    return H264DecodeSupport::kSoftware;
+  }
+  // The plugin registry can outlive access to the render node. READY opens
+  // the VA device without starting streaming or waiting for a keyframe.
+  g_autoptr(GError) error = nullptr;
+  GstElement* decoder = gst_parse_launch("vah264dec", &error);
+  if (!decoder) {
+    return H264DecodeSupport::kSoftware;
+  }
+  bool ready = !error && gst_element_set_state(decoder, GST_STATE_READY) ==
+                             GST_STATE_CHANGE_SUCCESS;
+  gst_element_set_state(decoder, GST_STATE_NULL);
+  g_object_unref(decoder);
+  return ready ? H264DecodeSupport::kHardware : H264DecodeSupport::kSoftware;
 }
 
 // Map the negotiated system-memory surface using its actual plane strides. The
@@ -385,6 +404,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
           std::optional<unsigned> stop_after)
       : builtin_(std::move(builtin)),
         stop_after_(stop_after),
+        h264_support_(ProbeH264DecodeSupport(*builtin_)),
         h264_only_(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
                        "viewer-video-codec") == "h264") {
     if (h264_only_) {
@@ -393,38 +413,18 @@ class Factory final : public webrtc::VideoDecoderFactory {
     }
   }
   std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override {
-    auto formats = builtin_->GetSupportedFormats();
-    const auto h264 = H264Main();
-    const bool has_h264 = h264.IsCodecInList(formats) || HasH264Software();
-    if (h264_only_) {
-      if (has_h264) {
-        return {h264};
-      }
-      return {};
-    }
-    std::erase_if(formats, [&](const auto& f) { return f.IsSameCodec(h264); });
-    const auto av1 = std::ranges::find_if(formats, [](const auto& f) {
-      return f.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0());
-    });
-    auto next = formats.begin();
-    if (av1 != formats.end()) {
-      std::rotate(next, av1, std::next(av1));
-      ++next;
-    }
-    if (has_h264) {
-      formats.insert(next, h264);
-    }
-    return formats;
+    return DesktopDecoderFormats(builtin_->GetSupportedFormats(), h264_support_,
+                                 h264_only_);
   }
   std::unique_ptr<VideoDecoder> Create(
       const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override {
-    if (h264_only_ && !format.IsSameCodec(H264Main())) {
+    if (h264_only_ && !format.IsSameCodec(DesktopH264Format())) {
       return nullptr;
     }
     const bool av1 = format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0());
     std::unique_ptr<VideoDecoder> sw;
-    if (format.IsSameCodec(H264Main()) && HasH264Software()) {
+    if (format.IsSameCodec(DesktopH264Format()) && HasH264Software()) {
       sw = std::make_unique<GstDecoder>(false, false, std::nullopt);
     } else {
       sw = builtin_->Create(env, format);
@@ -433,7 +433,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
       }
       if (av1) {
         sw = std::make_unique<SoftwareAv1>(std::move(sw));
-      } else if (!format.IsSameCodec(H264Main())) {
+      } else if (!format.IsSameCodec(DesktopH264Format())) {
         return sw;
       }
     }
@@ -445,6 +445,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
  private:
   const std::unique_ptr<webrtc::VideoDecoderFactory> builtin_;
   const std::optional<unsigned> stop_after_;
+  const H264DecodeSupport h264_support_;
   const bool h264_only_;
 };
 }  // namespace

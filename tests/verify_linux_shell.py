@@ -61,18 +61,23 @@ def window_for_pid(pid, title, *, with_chromium=False):
     return None
 
 
-def verify(bin_dir, role, title):
-    binary = bin_dir / ("wRD" + role)
+def verify(bin_dir, role):
+    binary = bin_dir / "wRemoteDesktop"
     program, version = subprocess.check_output([binary, "--version"], text=True, timeout=5).split()
     assert program == binary.name
-    with subprocess.Popen([str(binary)]) as process:
+    command = [binary, f"--role={role}"]
+    if role == "host":
+        command.append("--signaling-config=/dev/null")
+    with subprocess.Popen(command) as process:
         try:
-            root = wait(lambda: window(process, f"{title} v{version}", with_chromium=True), f"{role} window missing")
+            root = wait(lambda: window(process, "wRemoteDesktop"), f"{role} window missing")
+            wait(lambda: any(n.get_name().startswith(f"v{version} (") for n in descendants(root)),
+                 "Missing client and Chromium version")
             def has_status(message):
                 return any(n.get_role() == Atspi.Role.LABEL and message in n.get_name()
                            for n in descendants(root))
 
-            if role == "Host":
+            if role == "host":
                 wait(lambda: any(n.get_role() == Atspi.Role.PUSH_BUTTON and
                                  n.get_name() in ("停止协助", "生成新协助码")
                                  for n in descendants(root)), "Host session button missing")
@@ -119,10 +124,9 @@ def verify(bin_dir, role, title):
 
 
 def verify_session_controls(binary, check_timeout):
-    _, version = subprocess.check_output([binary, "--version"], text=True).split()
-    with subprocess.Popen([binary]) as process:
+    with subprocess.Popen([binary, "--role=viewer"]) as process:
         try:
-            root = wait(lambda: window(process, f"远程桌面 · 控制端 v{version}", with_chromium=True),
+            root = wait(lambda: window(process, "wRemoteDesktop"),
                         "Viewer fixture window missing")
             entry = next(n for n in descendants(root) if n.get_role() == Atspi.Role.TEXT)
             button = next(n for n in descendants(root) if n.get_role() == Atspi.Role.PUSH_BUTTON
@@ -176,7 +180,7 @@ if __name__ == "__main__":
     Atspi.init()
     with tempfile.TemporaryDirectory() as config:
         os.environ.update(XDG_CONFIG_HOME=config, LANGUAGE="zh_CN", LC_ALL="C.UTF-8")
-        for role, title in (("Host", "远程桌面 · 被控端"), ("Viewer", "远程桌面 · 控制端")):
-            verify(args.bin.resolve(), role, title)
+        for role in ("host", "viewer"):
+            verify(args.bin.resolve(), role)
         if args.viewer_fixture:
             verify_session_controls(args.viewer_fixture.resolve(), args.check_timeout)

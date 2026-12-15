@@ -35,7 +35,7 @@ def wait_ready(host, records):
 
 
 def windows_first_frame(viewer, profile, code):
-    command = [viewer, "--desktop-session", "--first-frame", "--signaling-config=" + str(profile)]
+    command = [viewer, "--role=viewer", "--desktop-session", "--first-frame", "--signaling-config=" + str(profile)]
     peer = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     try:
@@ -47,6 +47,18 @@ def windows_first_frame(viewer, profile, code):
         stop(peer)
 
 
+def check_video_limits(host, viewer):
+    for role, lines in (("Host", host), ("Viewer", viewer)):
+        peer = [s for s in lines if s.startswith("VIDEO_LIMIT ")]
+        if not peer or not all("ok=1" in s for s in peer):
+            raise RuntimeError(f"{role} connection bitrate limit missing or failed: {peer}")
+    senders = [s for s in host if s.startswith("VIDEO_SENDER_LIMIT ")]
+    if not senders or not all("ok=1" in s for s in senders):
+        raise RuntimeError(f"Host video Sender limit missing or failed: {senders}")
+    if any(s.startswith("VIDEO_SENDER_LIMIT ") for s in viewer):
+        raise RuntimeError("Receive-only Viewer tried to set video Sender limits")
+
+
 def require_frame(result, reply):
     frames = [s for s in reply if re.fullmatch(r"FIRST_FRAME [1-9]\d*x[1-9]\d*", s)]
     if result or "REQUESTING" not in reply or "CONNECTED" not in reply or len(frames) != 1:
@@ -55,7 +67,7 @@ def require_frame(result, reply):
 
 
 def verify(args):
-    with staged_mac_app(args, "wRDHost") as (cmd, binary), tempfile.TemporaryDirectory() as state, broker(
+    with staged_mac_app(args) as (cmd, binary), tempfile.TemporaryDirectory() as state, broker(
             args.signaling_bin, Path(state), options=("--listen-address=" + args.address,
                                                      "--advertise-host=" + args.address)) as profile:
         perms = subprocess.check_output(cmd(binary + " --check-permissions"), timeout=15).decode().strip()
@@ -65,7 +77,7 @@ def verify(args):
         for file, expected in [(None, "CONFIG_ERROR"), (bad_profile(profile), "PIN_MISMATCH")]:
             if file:
                 subprocess.run(cmd("cat > signaling.conf"), input=file.read_bytes(), check=True, timeout=15)
-            options = " --desktop-session" if file else " --desktop-session --signaling-config=missing.conf"
+            options = " --desktop-session --role=host" if file else " --desktop-session --role=host --signaling-config=missing.conf"
             result = subprocess.run(cmd(binary + options), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
             if not result.returncode or result.stdout.decode().splitlines() != [expected]:
@@ -73,7 +85,7 @@ def verify(args):
             print("PASS", expected, flush=True)
         subprocess.run(cmd("cat > signaling.conf"), input=profile.read_bytes(), check=True, timeout=15)
         with ExitStack() as stack:
-            host = subprocess.Popen(cmd("exec " + binary + " --desktop-session"),
+            host = subprocess.Popen(cmd("exec " + binary + " --desktop-session --role=host"),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             stack.callback(stop, host)
             events = queue.Queue()
@@ -102,6 +114,7 @@ def verify(args):
                 if "CONSENT_REQUIRED" not in statuses or "CONNECTED" not in statuses:
                     raise RuntimeError(f"Mac consent or connection missing: {statuses}")
                 require_frame(result, reply)
+                check_video_limits(statuses, reply)
             else:
                 denied = set(statuses).intersection({"NO_DESKTOP", "PERMISSIONS_REQUIRED", "CONSENT_REQUIRED"})
                 if not denied or not result or "CONNECTED" in statuses + reply or any(

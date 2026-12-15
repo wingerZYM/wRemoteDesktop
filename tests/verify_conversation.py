@@ -274,7 +274,7 @@ def verify(args):
             stack.callback(stop, p)
             return p, line_reader(p)
 
-        host = subprocess.Popen([args.host, f'--signaling-config={profile}'])
+        host = subprocess.Popen([args.host, '--role=host', f'--signaling-config={profile}'])
         stack.callback(stop, host)
         launcher = wait(lambda: window(host), "No Windows Host launcher")
         stack.callback(user.PostMessageW, launcher, 0x0010, 0, 0)
@@ -287,7 +287,7 @@ def verify(args):
                 wsl_path(profile)
             ]
         else:
-            cmd = [args.viewer, '--desktop-session', f'--signaling-config={profile}']
+            cmd = [args.viewer, '--role=viewer', '--desktop-session', f'--signaling-config={profile}']
         peer, lines = launch(cmd)
         peer.stdin.write((code + '\n').encode())
         peer.stdin.flush()

@@ -2,9 +2,42 @@
 // the pipes, Job, deadlines and controls throughout the regression.
 #include <windows.h>
 
+#include "remote_desktop/shared/win/resource_ids.h"
 #include "remote_desktop/viewer/viewer.h"  // nogncheck: test implementation.
 
 namespace remote_desktop {
+namespace {
+// No desktop capture or network connection. The native launcher must find this
+// child by PID and only enable chat if its menu advertises the command.
+LRESULT CALLBACK TestWindow(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_COMMAND && LOWORD(wp) == IDM_WRD_VIEWER_CHAT) {
+    SetWindowTextW(hwnd, L"Chat requested");
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+HWND CreateTestWindow(bool chat) {
+  WNDCLASSW cls{};
+  cls.hInstance = GetModuleHandleW(nullptr);
+  cls.lpfnWndProc = TestWindow;
+  cls.lpszClassName = WRD_VIEWER_WINDOW_CLASS;
+  if (!RegisterClassW(&cls)) {
+    return nullptr;
+  }
+  HMENU menu = CreateMenu();
+  if (chat) {
+    AppendMenuW(menu, MF_STRING, IDM_WRD_VIEWER_CHAT, L"Chat");
+  }
+  return CreateWindowW(cls.lpszClassName, L"Viewer fixture",
+                       WS_OVERLAPPEDWINDOW, 0, 0, 320, 200, nullptr, menu,
+                       cls.hInstance, nullptr);
+}
+}  // namespace
+
+int RunHost() {
+  return 2;
+}
 
 int RunViewer(std::string invitation) {
   std::string events = "REQUESTING\nCONSENT_REQUIRED\n";
@@ -20,6 +53,13 @@ int RunViewer(std::string invitation) {
   } else if (invitation != "111111111111") {
     return 2;
   }
+  HWND desktop = nullptr;
+  if (events.find("FIRST_FRAME") != std::string::npos) {
+    desktop = CreateTestWindow(invitation == "222222222222");
+    if (!desktop) {
+      return 2;
+    }
+  }
   DWORD bytes;
   HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
   if (!WriteFile(output, events.data(), events.size(), &bytes, nullptr) ||
@@ -27,8 +67,18 @@ int RunViewer(std::string invitation) {
     return 2;
   }
   if (invitation != "333333333333") {
-    char end;
-    ReadFile(GetStdHandle(STD_INPUT_HANDLE), &end, 1, &bytes, nullptr);
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    while (PeekNamedPipe(input, nullptr, 0, nullptr, &bytes, nullptr) &&
+           !bytes) {
+      MSG msg;
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        DispatchMessageW(&msg);
+      }
+      MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+    }
+    if (desktop) {
+      DestroyWindow(desktop);
+    }
     constexpr char late[] = "CONNECTED\nUNREACHABLE\n";
     WriteFile(output, late, sizeof(late) - 1, &bytes, nullptr);
   }

@@ -1,4 +1,4 @@
-"""Exercise the WSL batch signing gate with real Host and Viewer bundles."""
+"""Exercise the WSL batch signing gate with both architectures of the unified app."""
 
 import argparse
 import os
@@ -39,7 +39,7 @@ def main():
 if [ "$1" = sign ]; then
     for app in "$@"; do :; done
     echo "$app" >> "$WRD_SIGN_TRACE"
-    case "$app" in */mac-x64/wRDViewer.app) exit 73 ;; esac
+    case "$app" in */mac-x64/wRemoteDesktop.app) exit 73 ;; esac
 fi
 exec "$WRD_REAL_SIGNER" "$@"
 """)
@@ -47,11 +47,10 @@ exec "$WRD_REAL_SIGNER" "$@"
         env = dict(os.environ, WRD_REAL_SIGNER=signer, WRD_SIGN_TRACE=str(trace),
                    PATH=str(work) + os.pathsep + os.environ["PATH"])
         result = subprocess.run([*command, "mac-x64"], env=env)
-        expected = [f"{target}/{role}.app" for target in ("mac-arm64", "mac-x64")
-                    for role in ("wRDHost", "wRDViewer")]
+        expected = [f"{target}/wRemoteDesktop.app" for target in ("mac-arm64", "mac-x64")]
         attempted = ["/".join(Path(line).parts[-2:]) for line in trace.read_text().splitlines()]
         if result.returncode == 0 or attempted != expected:
-            sys.exit(f"Expected a signing failure on the final Viewer, observed {attempted}")
+            sys.exit(f"Expected a signing failure on the final app, observed {attempted}")
         if list(dist.iterdir()) != [published] or published.read_bytes() != previous:
             sys.exit("Signing failure changed the published archives")
         print("Signing failure stopped the batch and preserved the previous archive.")

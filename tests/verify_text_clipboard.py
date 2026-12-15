@@ -15,7 +15,7 @@ import threading
 import time
 from tempfile import TemporaryDirectory
 
-from signaling_fixture import broker, wsl_path
+from signaling_fixture import windows_client, broker, wsl_path
 
 from verify_apps import awaiting_host_consent, DEFAULT_BIN, user, value, wait, window, support_code
 
@@ -52,8 +52,8 @@ class WindowsEdit:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", type=Path, default=DEFAULT_BIN / "wRDHost.exe")
-    parser.add_argument("--viewer", type=Path, default=DEFAULT_BIN / "linux-x64" / "wRDViewer")
+    parser.add_argument("--host", type=Path, default=windows_client(DEFAULT_BIN, "host"))
+    parser.add_argument("--viewer", type=Path, default=DEFAULT_BIN / "linux-x64" / "wRemoteDesktop")
     parser.add_argument("--distro", default="Ubuntu")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp, broker(args.host.resolve().parent, Path(tmp)) as profile:
@@ -65,7 +65,7 @@ def verify(args, profile):
     cmd = ["wsl.exe", "-d", args.distro, "--exec", "xvfb-run", "-a", "/usr/bin/python3",
            "-B", "-u", helper, wsl_path(args.viewer), wsl_path(profile)]
     edit = WindowsEdit()
-    host = subprocess.Popen([str(args.host.resolve()), f"--signaling-config={profile}"], cwd=args.host.resolve().parent)
+    host = subprocess.Popen([str(args.host.resolve()), "--role=host", f"--signaling-config={profile}"], cwd=args.host.resolve().parent)
     hwnd = None
     peer = None
     lines = queue.Queue()

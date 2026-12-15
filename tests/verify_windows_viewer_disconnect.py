@@ -18,7 +18,7 @@ def owner(hwnd):
 
 
 def verify(host_exe, viewer_exe, profile, share):
-    with launcher(host_exe, profile) as host, launcher(viewer_exe, profile) as viewer:
+    with launcher(host_exe, profile, role="host") as host, launcher(viewer_exe, profile) as viewer:
         host_pid, viewer_pid = owner(host), owner(viewer)
         used = set()
         for attempt in range(3 if share else 2):
@@ -26,7 +26,7 @@ def verify(host_exe, viewer_exe, profile, share):
             if attempt:
                 # A normal disconnect can trigger automatic renewal. After an
                 # interrupted request the Host may instead enable its renew button.
-                wait(lambda: support_code(host) or (not child_pids(host_pid, "wRDHost.exe")
+                wait(lambda: support_code(host) or (not child_pids(host_pid, host_exe.name)
                      and user.IsWindowEnabled(user.GetDlgItem(host, 2104))), "Host did not return to idle")
                 if not support_code(host):
                     click(host, 2104)
@@ -34,11 +34,11 @@ def verify(host_exe, viewer_exe, profile, share):
                         "Host did not publish a fresh code")
             used.add(code)
             enter(viewer, code)
-            assert value(viewer, 2101) == code and value(viewer, 2102) == "连接"
+            assert value(viewer, 2101) == code and value(viewer, 2102) in ("连接", "连接对方")
             click(viewer, 2102)
             wait(lambda: value(viewer, 2105) == "等待对方确认共享。", "Viewer did not reach consent")
             assert value(viewer, 2102) == "取消连接"
-            children = child_pids(host_pid, "wRDHost.exe")
+            children = child_pids(host_pid, host_exe.name)
             assert len(children) == 1
             child = children.pop()
             wait(lambda: consent_window(child), "Host consent dialog not visible")
@@ -55,11 +55,11 @@ def verify(host_exe, viewer_exe, profile, share):
             click(viewer, 2102)
             expected = "已断开连接。" if accept else "本次连接请求已取消。"
             wait(lambda: value(viewer, 2105) == expected, "Viewer did not return to idle", 15)
-            wait(lambda: not consent_window(child) and child not in child_pids(host_pid, "wRDHost.exe"),
+            wait(lambda: not consent_window(child) and child not in child_pids(host_pid, host_exe.name),
                  "Host did not end the old session", 20)
             assert post(profile, "/assist/claim", code)[0] == 404, "Previous code still valid"
-            assert owner(viewer) == viewer_pid and not child_pids(viewer_pid, "wRDViewer.exe")
-            assert value(viewer, 2102) == "连接" and value(viewer, 2101) == ("" if accept else code)
+            assert owner(viewer) == viewer_pid and not child_pids(viewer_pid, viewer_exe.name)
+            assert value(viewer, 2102) in ("连接", "连接对方") and value(viewer, 2101) == ("" if accept else code)
             style = user.GetWindowLongW(user.GetDlgItem(viewer, 2101), -16)  # GWL_STYLE
             assert not (style & 0x0800), "Invitation is still read-only"  # ES_READONLY
             print(f"PASS {expected} Host and Viewer session processes exited; old code rejected", flush=True)

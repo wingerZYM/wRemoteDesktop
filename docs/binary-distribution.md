@@ -2,7 +2,7 @@
 
 Each client embeds the complete redistribution texts. Open **About → Open-source licenses and notices** to read them offline, search them, or export the original `LICENSE`, `THIRD_PARTY_NOTICES.txt` and `RUST_LIBRARY_NOTICES.html` in a ZIP. The package also keeps the project `LICENSE` at its top level. On macOS the notices are inside the signed executable. See the [menu guide](support-menu.md).
 
-The build queries GN for the transitive dependencies of both wRDHost and wRDViewer for each target, checks Ninja inputs for sources compiled outside their component directories, reads Chromium's component metadata and includes notices for embedded data and runtimes. A target's combined notice may also name build-time dependencies. It names more components than any one executable necessarily contains. The package contains the texts that were present when it was built and can be read offline.
+The build queries GN for the transitive dependencies of `wRemoteDesktop` on Windows, Linux and macOS, checks Ninja inputs for sources compiled outside their component directories, reads Chromium's component metadata and includes notices for embedded data and runtimes. A target's combined notice may also name build-time dependencies. It names more components than any one executable necessarily contains. The package contains the texts that were present when it was built and can be read offline.
 
 ## OpenH264 in the 159 packages
 

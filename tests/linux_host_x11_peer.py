@@ -36,18 +36,16 @@ def main():
             raise RuntimeError("Expected native Wayland with DISPLAY unset")
         if display.get_n_monitors() != 1 or display.get_monitor(0).get_scale_factor() != 1:
             raise RuntimeError("The coordinate probe requires one output at scale 1")
-    version = subprocess.check_output([host, "--version"], text=True).split()[1]
     profile = input().strip()
     with tempfile.TemporaryDirectory(prefix="wrd-linux-host-") as temp:
         config = Path(temp) / "signaling.conf"
         config.write_text(profile + "\n", encoding="ascii")
         error_log = Path(temp) / "errors"
         with error_log.open("wb") as errors:
-            app = subprocess.Popen([host, "--signaling-config=" + str(config)],
+            app = subprocess.Popen([host, "--role=host", "--signaling-config=" + str(config)],
                                    stdin=subprocess.DEVNULL, stderr=errors)
         try:
-            root = wait(lambda: window(app, "远程桌面 · 被控端 v" + version,
-                                       with_chromium=True), "No Linux Host window")
+            root = wait(lambda: window(app, "wRemoteDesktop"), "No Linux Host window")
             def invitation():
                 for node in descendants(root):
                     if node.get_role() == Atspi.Role.TEXT:
@@ -58,7 +56,7 @@ def main():
                             return code
                 return None
             emit("CODE " + wait(invitation, "Host did not publish a code"))
-            duplicate = subprocess.run([host, "--host-session"], capture_output=True, text=True, timeout=5)
+            duplicate = subprocess.run([host, "--desktop-session", "--role=host"], capture_output=True, text=True, timeout=5)
             assert duplicate.returncode and "DISPLAY_BUSY" in duplicate.stdout
             children = Path(f"/proc/{app.pid}/task/{app.pid}/children")
             session_pid = int(children.read_text().strip())

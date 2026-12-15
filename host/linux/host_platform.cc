@@ -7,6 +7,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(WRD_LINUX_HARDWARE_ENCODING)
+#include "remote_desktop/host/codec/encoder.h"
+#endif
+
 #include "base/files/scoped_file.h"
 #include "base/no_destructor.h"
 #include "base/posix/eintr_wrapper.h"
@@ -19,6 +23,7 @@
 #include "remote_desktop/host/linux/sharing_ui.h"
 #include "remote_desktop/host/linux/wayland_portal.h"
 #include "remote_desktop/host/host_platform.h"
+#include "remote_desktop/shared/linux/local_action.h"
 #include "remote_desktop/shared/runtime.h"
 #include "remoting/host/it2me/it2me_host.h"
 #include "remoting/host/linux/thread_bound_x11_event_source.h"
@@ -100,9 +105,7 @@ bool IsWaylandHost() {
 }
 
 bool OpenLinuxHostDisplay() {
-  const char* type = g_getenv("XDG_SESSION_TYPE");
-  bool wayland = g_strcmp0(type, "wayland") == 0 ||
-                 (g_strcmp0(type, "x11") != 0 && g_getenv("WAYLAND_DISPLAY"));
+  const bool wayland = HostUsesWayland();
   if (!wayland)
     x11::InitXlib();
   gdk_set_allowed_backends(wayland ? "wayland" : "x11");
@@ -161,6 +164,9 @@ bool ClaimLinuxHostDisplay() {
 }
 
 void InitializeHostPlatform() {
+#if defined(WRD_LINUX_HARDWARE_ENCODING)
+  InitializeLinuxVea();
+#endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc++26-extensions"
   static constexpr uint8_t strings[] = {
