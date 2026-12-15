@@ -24,3 +24,33 @@ source_set("shell") {
     "//remote_desktop/shared:diagnostics",
   ]
 }
+
+if (is_mac) {
+  # The AppKit tests supply simulated sessions at these same entry points.
+  source_set("mac_launcher") {
+    sources = [
+      "mac/host_app.h",
+      "mac/host_app.mm",
+      "mac/launch_options.cc",
+      "mac/launch_options.h",
+      "mac/launcher.h",
+      "mac/launcher.mm",
+      "mac/viewer_app.h",
+      "mac/viewer_app.mm",
+      "../host/host.h",
+      "../host/mac/host_platform.h",
+      "../viewer/viewer.h",
+    ]
+    public_deps = [ ":shell" ]
+    deps = [
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/shared:upload",
+    ]
+    frameworks = [
+      "AppKit.framework",
+      "CoreGraphics.framework",
+    ]
+  }
+}

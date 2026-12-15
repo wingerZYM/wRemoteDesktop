@@ -1,14 +1,8 @@
 #import "remote_desktop/app/mac/launcher_window.h"
 
-#include <algorithm>
 #include <cmath>
 
-#include "remote_desktop/app/l10n/language.h"
-
 namespace {
-namespace loc = remote_desktop::l10n;
-using loc::Id;
-
 NSColor* Rgb(unsigned rgb) {
   return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.
                              green:((rgb >> 8) & 255) / 255.
@@ -27,53 +21,72 @@ NSColor* Adaptive(unsigned light, unsigned dark) {
       }];
 }
 
+NSBezierPath* Rounded(NSRect rect, CGFloat radius) {
+  return [NSBezierPath bezierPathWithRoundedRect:rect
+                                         xRadius:radius
+                                         yRadius:radius];
+}
+
+// A resolution-independent pair of devices and an authorization or input
+// symbol.
+void DrawDevices(NSRect band, bool host) {
+  NSColor* accent = remote_desktop::LauncherAccent(host);
+  [[accent colorWithAlphaComponent:0.12] setFill];
+  for (CGFloat x = 10; x < NSWidth(band); x += 11) {
+    for (CGFloat y = NSMinY(band) + 9; y < NSMaxY(band); y += 11) {
+      [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x, y, 2, 2)] fill];
+    }
+  }
+  CGFloat x = NSMidX(band);
+  CGFloat y = NSMidY(band);
+  [accent setFill];
+  for (NSInteger i = -3; i <= 3; ++i) {
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + i * 5, y, 2.5, 2.5)]
+        fill];
+  }
+}
 }  // namespace
 
-@interface WRDLauncherContent : NSView
+@interface WRDCard : NSView
 @property(nonatomic) BOOL host;
 @end
 
-@implementation WRDLauncherContent
+@implementation WRDCard
 @synthesize host = _host;
 - (void)drawRect:(NSRect)dirty {
-  [Adaptive(0xffffff, 0x192526) setFill];
-  NSRectFill(dirty);
-  if (self.host) {
-    [Adaptive(0xf6f9f8, 0x202e2e) setFill];
-    NSRectFill(NSMakeRect(0, 0, NSWidth(self.bounds), 40));
-    [Adaptive(0xe0eae7, 0x324543) setFill];
-    NSRectFill(NSMakeRect(0, 39, NSWidth(self.bounds), 1));
-  }
-  [remote_desktop::LauncherAccent() setFill];
-  [[NSBezierPath
-      bezierPathWithOvalInRect:NSMakeRect(17, self.host ? 60 : 20, 7, 7)] fill];
+  NSBezierPath* shape = Rounded(NSInsetRect(self.bounds, .5, .5), 14);
+  [Adaptive(0xffffff, 0x242730) setFill];
+  [shape fill];
+  [NSGraphicsContext saveGraphicsState];
+  [shape addClip];
+  NSRect band =
+      NSMakeRect(0, NSHeight(self.bounds) - 101, NSWidth(self.bounds), 101);
+  [(self.host ? Adaptive(0xeef2ff, 0x212d47)
+              : Adaptive(0xe6f7f3, 0x133834)) setFill];
+  NSRectFill(band);
+  DrawDevices(band, self.host);
+  [NSGraphicsContext restoreGraphicsState];
+  [Adaptive(0xdce2ee, 0x424957) setStroke];
+  [shape stroke];
 }
 @end
 
 @implementation WRDLauncherWindow {
-  BOOL _host;
-  NSTextField* _caption;
-  NSTextField* _version;
-  NSTitlebarAccessoryViewController* _identity;
+  NSTextField* _state;
 }
-- (instancetype)initForHost:(BOOL)host {
+- (instancetype)init {
   self = [super
-      initWithContentRect:NSMakeRect(0, 0, 482, host ? 174 : 134)
+      initWithContentRect:NSMakeRect(0, 0, 800, 432)
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                           NSWindowStyleMaskMiniaturizable
                   backing:NSBackingStoreBuffered
                     defer:NO];
   if (self) {
-    _host = host;
     self.releasedWhenClosed = NO;
+    self.title = @"wRemoteDesktop";
     self.titleVisibility = NSWindowTitleHidden;
     self.titlebarAppearsTransparent = YES;
-    self.backgroundColor = Adaptive(0xf6f9f8, 0x202e2e);
-    WRDLauncherContent* body =
-        [[WRDLauncherContent alloc] initWithFrame:self.contentView.bounds];
-    body.host = host;
-    self.contentView = body;
-
+    self.backgroundColor = Adaptive(0xf6f8fc, 0x191c24);
     static constexpr unsigned char icon[] = {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc++26-extensions"
@@ -86,35 +99,43 @@ NSColor* Adaptive(unsigned light, unsigned dark) {
                                                 dataWithBytes:icon
                                                        length:sizeof(icon)]]];
     mark.frame = NSMakeRect(4, 5, 18, 18);
-    _caption = [NSTextField labelWithString:@""];
-    _caption.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-    _version = [NSTextField labelWithString:@"v" WRD_DISPLAY_VERSION];
-    _version.font = [NSFont systemFontOfSize:11];
-    _version.textColor = NSColor.secondaryLabelColor;
-    _identity = [[NSTitlebarAccessoryViewController alloc] init];
-    _identity.layoutAttribute = NSLayoutAttributeLeft;
-    _identity.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 220, 28)];
-    for (NSView* v in @[ mark, _caption, _version ]) {
-      [_identity.view addSubview:v];
+
+    auto* caption = [NSTextField labelWithString:@"wRemoteDesktop"];
+    caption.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    [caption sizeToFit];
+    [caption setFrameOrigin:NSMakePoint(
+                                28, floor((28 - NSHeight(caption.frame)) / 2))];
+    auto* version = [NSTextField labelWithString:@"v" WRD_DISPLAY_VERSION];
+    version.font = [NSFont systemFontOfSize:11];
+    version.textColor = NSColor.secondaryLabelColor;
+    [version sizeToFit];
+    [version
+        setFrameOrigin:NSMakePoint(NSMaxX(caption.frame) + 7,
+                                   floor((28 - NSHeight(version.frame)) / 2))];
+    auto* identity = [[NSTitlebarAccessoryViewController alloc] init];
+    identity.layoutAttribute = NSLayoutAttributeLeft;
+    identity.view = [[NSView alloc]
+        initWithFrame:NSMakeRect(0, 0, NSMaxX(version.frame) + 5, 28)];
+    for (NSView* v in @[ mark, caption, version ]) {
+      [identity.view addSubview:v];
     }
-    [self refreshTitle];
-    [self addTitlebarAccessoryViewController:_identity];
+    [self addTitlebarAccessoryViewController:identity];
+
+    auto* state = [[NSTitlebarAccessoryViewController alloc] init];
+    state.layoutAttribute = NSLayoutAttributeRight;
+    state.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 260, 28)];
+    _state = [NSTextField labelWithString:@""];
+    _state.frame = NSMakeRect(0, 6, 242, 17);
+    _state.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _state.textColor = NSColor.secondaryLabelColor;
+    _state.alignment = NSTextAlignmentRight;
+    [state.view addSubview:_state];
+    [self addTitlebarAccessoryViewController:state];
   }
   return self;
 }
-- (void)refreshTitle {
-  self.title =
-      @(loc::WindowTitle(_host ? Id::kHostTitle : Id::kViewerTitle).c_str());
-  _caption.stringValue =
-      @(loc::Tr(_host ? Id::kHostCaption : Id::kViewerCaption));
-  [_caption sizeToFit];
-  [_version sizeToFit];
-  [_caption setFrameOrigin:NSMakePoint(
-                               29, floor((28 - NSHeight(_caption.frame)) / 2))];
-  [_version
-      setFrameOrigin:NSMakePoint(NSMaxX(_caption.frame) + 6,
-                                 floor((28 - NSHeight(_version.frame)) / 2))];
-  [_identity.view setFrameSize:NSMakeSize(NSMaxX(_version.frame) + 4, 28)];
+- (void)setSessionStatus:(NSString*)status {
+  _state.stringValue = status;
 }
 @end
 
@@ -127,22 +148,24 @@ NSColor* Adaptive(unsigned light, unsigned dark) {
 @implementation WRDLauncherButton
 @synthesize primary = _primary;
 - (void)drawRect:(NSRect)dirty {
-  NSColor* ink = self.enabled ? remote_desktop::LauncherAccent()
+  NSColor* ink = self.enabled ? remote_desktop::LauncherAccent(!self.primary)
                               : NSColor.disabledControlTextColor;
   if (self.primary) {
-    NSColor* fill = !self.enabled      ? Adaptive(0xdde8e5, 0x31423f)
-                    : self.highlighted ? Rgb(0x054448)
-                                       : Rgb(0x075b60);
+    NSColor* fill = !self.enabled      ? Adaptive(0xe9edf5, 0x363c49)
+                    : self.highlighted ? Rgb(0x264bbf)
+                                       : Rgb(0x305cdb);
     [fill setFill];
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:6
                                      yRadius:6] fill];
     if (self.enabled) {
       ink = NSColor.whiteColor;
     }
-  } else if (self.highlighted) {
-    [NSColor.quaternaryLabelColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:4
-                                     yRadius:4] fill];
+  } else {
+    [[ink colorWithAlphaComponent:self.highlighted ? .18 : .04] setFill];
+    NSBezierPath* outline = Rounded(NSInsetRect(self.bounds, .5, .5), 7);
+    [outline fill];
+    [[ink colorWithAlphaComponent:.42] setStroke];
+    [outline stroke];
   }
   NSDictionary* attributes =
       @{NSFontAttributeName : self.font, NSForegroundColorAttributeName : ink};
@@ -166,8 +189,8 @@ NSColor* Adaptive(unsigned light, unsigned dark) {
 @end
 
 namespace remote_desktop {
-NSColor* LauncherAccent() {
-  return Adaptive(0x075b60, 0x84dccc);
+NSColor* LauncherAccent(bool host) {
+  return host ? Adaptive(0x305cdb, 0x99b6ff) : Adaptive(0x087e71, 0x77dccc);
 }
 NSButton* LauncherButton(NSString* title, id target, SEL action, bool primary) {
   auto* button = [[WRDLauncherButton alloc] initWithFrame:NSZeroRect];
@@ -180,15 +203,28 @@ NSButton* LauncherButton(NSString* title, id target, SEL action, bool primary) {
   button.alignment = NSTextAlignmentCenter;
   return button;
 }
-CGFloat LauncherButtonWidth(NSButton* button) {
-  return std::max<CGFloat>(
-      54, ceil([button.title
-                   sizeWithAttributes:@{NSFontAttributeName : button.font}]
-                   .width) +
-              24);
-}
-void StyleLauncherStatus(NSTextField* label) {
-  label.font = [NSFont systemFontOfSize:12];
-  label.textColor = NSColor.secondaryLabelColor;
+
+NSView* LauncherCard(NSRect rect, bool host) {
+  auto* card = [[WRDCard alloc] initWithFrame:rect];
+  card.host = host;
+  CGFloat x = NSWidth(rect) / 2;
+  CGFloat y = NSHeight(rect) - 50;
+  CGFloat device = x + (host ? -62 : 62);
+  auto symbol = ^(NSString* name, CGFloat cx, CGFloat cy, CGFloat size) {
+    NSImage* image = [NSImage imageWithSystemSymbolName:name
+                               accessibilityDescription:nil];
+    if (!image) {
+      return;
+    }
+    auto* view = [NSImageView imageViewWithImage:image];
+    view.frame = NSMakeRect(cx - size / 2, cy - size / 2, size, size);
+    view.imageScaling = NSImageScaleProportionallyUpOrDown;
+    view.contentTintColor = LauncherAccent(host);
+    [card addSubview:view];
+  };
+  symbol(@"display", device, y, 73);
+  symbol(host ? @"key" : @"laptopcomputer", x * 2 - device, y, host ? 43 : 75);
+  symbol(host ? @"lock.shield" : @"cursorarrow", device + 31, y - 17, 19);
+  return card;
 }
 }  // namespace remote_desktop

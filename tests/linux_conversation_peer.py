@@ -128,9 +128,9 @@ def pick_file(viewer, keys, title, path, sending):
     wait(lambda: not chooser(viewer, title), 'Chooser stayed open')
 
 
-def main(binary, profile):
+def main(binary, profile, *, monitor=False):
     env = dict(os.environ, GDK_BACKEND='x11', GTK_IM_MODULE='simple')
-    viewer = subprocess.Popen([binary, '--viewer-session', '--signaling-config=' + profile],
+    viewer = subprocess.Popen([binary, '--desktop-session', '--role=viewer', '--signaling-config=' + profile],
                               stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE,
                               env=env)
@@ -138,10 +138,19 @@ def main(binary, profile):
         viewer.stdin.write(sys.stdin.buffer.readline())
         viewer.stdin.close()
 
+        if monitor:
+            print("VIEWER_PID", viewer.pid, flush=True)
+
         def status():
             for line in viewer.stdout:
                 if line.startswith((b'UPLOAD_', b'CONNECTION_FAILED')):
                     print(line.decode().strip(), file=sys.stderr, flush=True)
+                if monitor and line.startswith(b'DIAG ') and b'peer_age_ms' in line:
+                    print('PEER_READY', flush=True)
+                    if float(json.loads(line[5:]).get('paint_fps', 0)) > 0:
+                        print('PAINT', flush=True)
+                if monitor and line.startswith((b'ICE_SELECTED ', b'VIDEO_LIMIT ', b'VIDEO_SENDER_LIMIT ')):
+                    print(line.decode().strip(), flush=True)
                 if line.startswith(b'FIRST_FRAME '):
                     print(line.decode().strip(), flush=True)
 
@@ -206,9 +215,23 @@ def main(binary, profile):
                 keys.key('Return')
                 wait(lambda: Atspi.Text.get_text(entry, 0, -1) == '中',
                      'IME candidate committed without sending')
-                entry.set_text_contents(req['text'])
+                assert entry.set_text_contents(req['text'])
                 keys.key('Return')
-                wait(lambda: history_has('已送达'), 'No text receipt')
+                # A previous receipt must never satisfy the next send.
+                def delivered():
+                    history = find(lambda n: n.get_name() == '会话记录')
+                    if not history:
+                        return False
+                    labels = [n for n in descendants(history) if n.get_role() == Atspi.Role.LABEL]
+                    text = '\n'.join(Atspi.Text.get_text(n, 0, -1) for n in labels)
+                    if text.count('已送达') != req.get('sequence', 1) or req['text'] not in text:
+                        return False
+                    if monitor:
+                        for label in labels:
+                            label.clear_cache()
+                        return conversation_text(history).count('已送达') == req['sequence']
+                    return True
+                wait(delivered, 'No text receipt')
             elif op == 'received':
                 deadline = time.monotonic() + 180
                 while not history_has(req['text']):

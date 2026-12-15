@@ -26,28 +26,68 @@ inline void InstallLauncherStyle(GtkWindow* window) {
 .wrd-launcher headerbar menubar > menuitem { padding: 3px 6px; font-size: 12px; }
 .wrd-caption, .wrd-heading { font-size: 13px; font-weight: 600; }
 .wrd-version { font-size: 11px; opacity: 0.78; }
-.wrd-main { padding: 14px 16px; }
-.wrd-code { font-family: monospace; font-size: 25px; font-weight: 600;
-  min-height: 34px; padding: 0 7px; border-radius: 6px; }
-.wrd-readonly { border: none; background: transparent; box-shadow: none; padding: 0; }
-.wrd-status { font-size: 12px; }
-.wrd-dot { min-width: 7px; min-height: 7px; border-radius: 50%; background-color: currentColor; }
-.wrd-footer { padding: 6px 16px; border-top: 1px solid alpha(@theme_fg_color, 0.12);
-  background-color: mix(@theme_base_color, @theme_fg_color, 0.035); }
-.wrd-footer expander { font-size: 13px; }
-button.wrd-link { min-height: 23px; padding: 1px 2px; border: none; background: transparent;
-  box-shadow: none; text-shadow: none; font-size: 13px; font-weight: 600; }
-button.wrd-link:hover { text-decoration-line: underline; }
-button.wrd-primary { min-height: 30px; padding: 0 12px; border-radius: 6px; font-size: 13px; font-weight: 600; }
-.wrd-launcher:not(.wrd-contrast) button.wrd-primary:not(:disabled) {
-  color: white; background-image: none; background-color: #075b60;
-  border: 1px solid #075b60; box-shadow: none; text-shadow: none;
+.wrd-code { font-family: monospace; font-size: 25px; font-weight: 600; padding: 0 10px; border-radius: 7px; }
+.wrd-launcher:not(.wrd-contrast) {
+  background-color: #f7f8fc;
+  color: #182038;
 }
-.wrd-launcher:not(.wrd-contrast) button.wrd-primary:hover:not(:disabled) { background-color: #096c71; }
-.wrd-launcher:not(.wrd-contrast) button.wrd-primary:active:not(:disabled) { background-color: #054448; }
-.wrd-launcher:not(.wrd-contrast) .wrd-readonly,
-.wrd-launcher:not(.wrd-contrast) .wrd-link:not(:disabled),
-.wrd-launcher:not(.wrd-contrast) .wrd-dot { color: mix(@theme_text_color, #08787b, 0.72); }
+.wrd-launcher:not(.wrd-contrast) headerbar {
+  min-height: 50px;
+  padding: 0 18px;
+  background-color: #fff;
+  color: #182038;
+  border-bottom: 1px solid #dce1eb;
+}
+.wrd-launcher .wrd-caption { font-size: 16px; font-weight: bold; }
+.wrd-launcher .wrd-version { font-size: 12px; }
+.wrd-body { padding: 23px 25px; }
+.wrd-card { border-radius: 12px; border: 1px solid alpha(@theme_fg_color, 0.22); }
+.wrd-content { padding: 16px 21px 20px; }
+.wrd-title { font-size: 22px; font-weight: bold; }
+.wrd-detail { font-size: 14px; min-height: 36px; }
+.wrd-hint, .wrd-state, .wrd-privacy, .wrd-clock { font-size: 13px; }
+.wrd-state, .wrd-hint { font-weight: 600; }
+.wrd-hint { min-height: 40px; }
+.wrd-invitation { min-height: 38px; padding: 0 11px; border-radius: 7px; font-size: 15px; }
+.wrd-host-art, .wrd-viewer-art { border-radius: 11px 11px 0 0; }
+.wrd-launcher:not(.wrd-contrast) .wrd-host-art { color: #3055b8; background-color: #edf1ff; }
+.wrd-launcher:not(.wrd-contrast) .wrd-viewer-art { color: #24776a; background-color: #e5f4f0; }
+.wrd-launcher:not(.wrd-contrast) .wrd-card {
+  background-color: white; border-color: #dce1eb; color: #182038;
+}
+.wrd-launcher:not(.wrd-contrast) .wrd-hint, .wrd-launcher:not(.wrd-contrast) .wrd-clock { color: #3055b8; }
+.wrd-launcher:not(.wrd-contrast) .wrd-invitation, .wrd-launcher:not(.wrd-contrast) .wrd-code {
+  background-color: white; background-image: none; color: #182038;
+  border: 1px solid #bfc9d9; box-shadow: none;
+}
+.wrd-launcher:not(.wrd-contrast) .wrd-invitation:focus { border-color: #3055b8; box-shadow: 0 0 0 1px #3055b8; }
+.wrd-launcher:not(.wrd-contrast) .wrd-detail,
+.wrd-launcher:not(.wrd-contrast) .wrd-state { color: #536078; }
+.wrd-launcher button.wrd-primary, button.wrd-outline, button.wrd-stop {
+  background-image: none; box-shadow: none; text-shadow: none; border-radius: 7px;
+  font-size: 14px; font-weight: 600; min-height: 38px; padding: 0 14px;
+}
+.wrd-launcher:not(.wrd-contrast) button.wrd-outline {
+  background-color: #f7f9ff; color: #3055b8; border: 1px solid #a7b8e6;
+}
+.wrd-launcher:not(.wrd-contrast) button.wrd-outline:hover { background-color: #edf1ff; }
+.wrd-launcher:not(.wrd-contrast) button.wrd-primary:not(:disabled) {
+  background-color: #2d50b3; color: white; border: 1px solid #2d50b3;
+}
+.wrd-launcher:not(.wrd-contrast) button.wrd-primary:hover:not(:disabled) { background-color: #23469f; }
+.wrd-launcher:not(.wrd-contrast) button.wrd-primary:disabled,
+.wrd-launcher:not(.wrd-contrast) button.wrd-outline:disabled {
+  background-color: #edf0f6; color: #778196; border: 1px solid #dce1eb;
+}
+.wrd-launcher:not(.wrd-contrast) button.wrd-stop:not(:disabled) {
+  background-color: #fff0f2; color: #a22e42; border: 1px solid #eabfc7;
+}
+.wrd-launcher:not(.wrd-contrast) .wrd-footer {
+  background-color: white; color: #536078; padding: 15px 25px; border-top: 1px solid #dce1eb;
+}
+.wrd-launcher:not(.wrd-contrast) .wrd-banner {
+  padding: 10px 15px; border-left: 3px solid #3055b8; color: #253b70; background-color: #edf1ff;
+}
 )CSS",
                                     -1, nullptr);
     gtk_style_context_add_provider_for_screen(
@@ -72,21 +112,6 @@ button.wrd-primary { min-height: 30px; padding: 0 12px; border-radius: 6px; font
   sync(settings, nullptr, window);
   g_signal_connect_object(settings, "notify::gtk-theme-name", G_CALLBACK(sync),
                           window, static_cast<GConnectFlags>(0));
-}
-
-inline GtkWidget* LauncherStatusRow(GtkWidget* label) {
-  auto* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
-  auto* dot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-  LauncherStyle(dot, "wrd-dot");
-  gtk_widget_set_valign(dot, GTK_ALIGN_START);
-  gtk_widget_set_margin_top(dot, 5);
-  LauncherStyle(label, "wrd-status");
-  gtk_label_set_xalign(GTK_LABEL(label), 0);
-  gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
-  gtk_box_pack_start(GTK_BOX(row), dot, FALSE, FALSE, 0);
-  gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
-  gtk_widget_set_margin_top(row, 5);
-  return row;
 }
 
 }  // namespace remote_desktop

@@ -82,11 +82,13 @@ class PosixAudioPlayer::Output final
         fifo_.Clear();
       }
       fifo_.Push(block.get());
-      if (!reported_ &&
-          std::ranges::any_of(samples, [](int16_t s) { return s != 0; })) {
-        reported_ = true;
-        Status("AUDIO_PLAYING");
-      }
+    }
+    // Only Play touches reported_. Keep the audio callback independent of
+    // the launcher pipe, which may block while writing a status line.
+    if (!reported_ &&
+        std::ranges::any_of(samples, [](int16_t s) { return s != 0; })) {
+      reported_ = true;
+      Status("AUDIO_PLAYING");
     }
   }
 

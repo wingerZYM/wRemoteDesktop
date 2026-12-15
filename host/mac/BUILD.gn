@@ -60,6 +60,23 @@ source_set("session_files") {
   ]
 }
 
+action("prepare_viewport") {
+  script = "prepare_viewport.py"
+  inputs = [
+    "//remoting/protocol/webrtc_connection_to_client.h",
+    "//remoting/protocol/webrtc_connection_to_client.cc",
+    "//remoting/protocol/webrtc_video_stream.h",
+    "//remoting/protocol/webrtc_video_stream.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/viewport_connection.h",
+    "$target_gen_dir/viewport_connection.cc",
+    "$target_gen_dir/viewport_stream.h",
+    "$target_gen_dir/viewport_stream.cc",
+  ]
+  args = rebase_path(inputs + [ target_gen_dir ], root_build_dir)
+}
+
 source_set("host_core") {
   configs += [ "//remoting/build/config:version" ]
   sources = [
@@ -81,22 +98,32 @@ source_set("host_core") {
     "sharing_ui.mm",
     "host_platform.h",
     "host_platform.mm",
+    "viewport_budget.cc",
+    "viewport_frame.cc",
+    "viewport_frame.h",
     "//remoting/host/it2me/it2me_confirmation_dialog_proxy.cc",
     "//remoting/host/it2me/it2me_native_messaging_host.cc",
     "//remoting/host/it2me/reconnect_params.cc",
   ]
+  sources += get_target_outputs(":prepare_viewport")
   sources += get_target_outputs(":prepare_lifetime")
+  # The unified strategy includes both Host cleanup and Viewer send draining.
+  sources -= [ "$target_gen_dir/host_ftl_signal_strategy.cc" ]
   sources += get_target_outputs(":prepare_continue_prompt")
   sources += get_target_outputs(":prepare_sharing_indicator")
   frameworks = [
     "AppKit.framework",
     "ApplicationServices.framework",
+    "Accelerate.framework",
     "Security.framework",
   ]
   deps = [
     "//remote_desktop/app/l10n",
     "//remote_desktop/shared:session_audio_manager",
     ":prepare_lifetime",
+    ":prepare_viewport",
+    "//remote_desktop/shared:video_viewport",
+    "//third_party/libyuv",
     ":prepare_continue_prompt",
     ":prepare_sharing_indicator",
     "//remote_desktop/viewer:text_clipboard",

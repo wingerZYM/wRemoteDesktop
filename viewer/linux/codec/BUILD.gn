@@ -9,6 +9,7 @@ source_set("decoder") {
   ]
   deps = [
     "//base",
+    "//remote_desktop/viewer:decoder_formats",
     "//media",
     "//remote_desktop/shared:runtime",
     "//remote_desktop/shared/linux/gstreamer:runtime",

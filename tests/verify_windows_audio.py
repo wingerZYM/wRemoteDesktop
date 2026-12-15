@@ -14,7 +14,7 @@ import uuid
 import wave
 import winsound
 
-from signaling_fixture import broker
+from signaling_fixture import windows_client, broker
 from verify_apps import click, support_code, user, wait
 from verify_viewer_status import launcher
 
@@ -90,14 +90,14 @@ def measure(viewer, tone, stage):
 
 def check(folder, profile, tone):
     with ExitStack() as stack:
-        host = stack.enter_context(launcher(folder / 'wRDHost.exe', profile))
+        host = stack.enter_context(launcher(windows_client(folder, "host"), profile, role="host"))
         code = wait(lambda: support_code(host), 'Host did not get a code')
         click(host, 2112)
         check_box = user.GetDlgItem(host, 2113)
         wait(lambda: user.IsWindowVisible(check_box), 'Checkbox missing from Assistance options')
         checked = lambda: user.SendMessageW(check_box, 0x00F0, 0, 0) == 1
         assert not checked() and not user.IsWindowEnabled(check_box)
-        viewer = subprocess.Popen([folder/'wRDViewer.exe', '--desktop-session',
+        viewer = subprocess.Popen([windows_client(folder, "viewer"), "--role=viewer", '--desktop-session',
                                    f'--signaling-config={profile}'],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL)

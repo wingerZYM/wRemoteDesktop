@@ -5,9 +5,12 @@
 
 #include <cstdio>
 
+#include "remote_desktop/app/linux/host_app.h"
 #include "remote_desktop/viewer/viewer.h"
 
 namespace remote_desktop {
+
+int RunLinuxHostSession() { return 2; }
 
 int RunViewer(std::string invitation) {
   sigset_t stop;

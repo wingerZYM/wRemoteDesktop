@@ -1,7 +1,5 @@
 assert(is_win, "The native Host session backend is wired on Windows.")
 
-import("//remote_desktop/shared/session_transport.gni")
-
 action("prepare_continue_prompt") {
   script = "prepare_continue.py"
   inputs = [ "//remoting/host/continue_window_win.cc" ]
@@ -50,6 +48,7 @@ source_set("session_files") {
   ]
   deps = [
     "//remoting/host:common",
+    "//remoting/host:platform_interfaces",
     "//remoting/proto",
     "//remoting/protocol",
     "//base",
@@ -73,7 +72,6 @@ source_set("host_core") {
     "$target_gen_dir/sharing_indicator.cc",
     "$target_gen_dir/continue_prompt.cc",
     "$target_gen_dir/host_desktop_environment.cc",
-    "$target_gen_dir/host_ftl_signal_strategy.cc",
     "$target_gen_dir/host_remote_input_filter.cc",
     "$target_gen_dir/host_input_injector.cc",
     "text_clipboard.cc",
@@ -90,7 +88,6 @@ source_set("host_core") {
     "win/host_dialog.h",
     "win/host_platform.cc",
   ]
-  sources += wrd_session_transport_sources
   deps = [
     "//remote_desktop/app/l10n",
     ":host_dependencies",
@@ -99,14 +96,10 @@ source_set("host_core") {
     ":prepare_sharing_indicator",
     "//remote_desktop/viewer:text_clipboard",
     "//remoting/host:clipboard",
-    "//remote_desktop/shared:prepare_transport",
-    "//remote_desktop/shared:desktop_field_trials",
+    "//remote_desktop/shared:session_transport",
   ]
   if (is_win && wrd_windows_h264) {
     deps += [ "//remote_desktop/host/codec:encoders" ]
-  }
-  if (is_win && wrd_windows_h264) {
-    deps += [ "//remote_desktop/viewer/win/h264:decoder" ]
   }
 }
 

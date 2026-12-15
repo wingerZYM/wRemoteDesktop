@@ -83,7 +83,7 @@ def main():
         expect = line_reader(peer)
         send(peer, profile.read_text().strip())
         code = expect("CODE ").split()[1]
-        viewer = launch([*viewer_prefix, args.viewer, "--desktop-session", "--clipboard-diagnostics",
+        viewer = launch([*viewer_prefix, args.viewer, "--role=viewer", "--desktop-session", "--clipboard-diagnostics",
                          "--signaling-config=" + str(profile)])
         events = ViewerEvents(viewer)
         send(viewer, code)

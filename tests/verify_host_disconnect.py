@@ -43,7 +43,7 @@ def cleanup(process):
 def verify(args, profile, mode):
     with ExitStack() as stack:
         errors = stack.enter_context(tempfile.TemporaryFile())
-        host = subprocess.Popen([args.host, "--desktop-session", f"--signaling-config={profile}"],
+        host = subprocess.Popen([args.host, "--role=host", "--desktop-session", f"--signaling-config={profile}"],
                                 cwd=args.host.parent, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=errors)
         stack.callback(cleanup, host)

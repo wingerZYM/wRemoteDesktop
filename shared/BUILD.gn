@@ -3,10 +3,26 @@ import("//remote_desktop/host/codec/mac_options.gni")
 
 import("//third_party/protobuf/proto_library.gni")
 
+source_set("video_rate") {
+  sources = [
+    "adaptive_video.cc",
+    "adaptive_video.h",
+    "video_feedback.cc",
+    "video_feedback.h",
+    "video_rate.h",
+    "video_sample.h",
+  ]
+}
+
 source_set("diagnostics") {
-  sources = [ "diagnostics.cc", "diagnostics.h" ]
+  sources = [
+    "diagnostics.cc",
+    "diagnostics.h",
+    "video_measurements.h",
+    "video_sample.cc",
+  ]
   configs += [ "//remote_desktop:product_version" ]
-  public_deps = [ "//base" ]
+  public_deps = [ ":video_rate", "//base" ]
   deps = [ "//third_party/zlib/google:zip" ]
 }
 
@@ -98,6 +114,26 @@ if (is_win || is_linux || is_mac) {
 
   import("//remote_desktop/host/win/h264/options.gni")
 
+  action("prepare_data_channel") {
+    script = "prepare_data_channel.py"
+    inputs = [ "//remoting/protocol/webrtc_data_stream_adapter.cc" ]
+    outputs = [ "$target_gen_dir/session_data_channel.cc" ]
+    args = rebase_path(inputs + outputs, root_build_dir)
+  }
+
+  source_set("session_data_channel") {
+    sources = get_target_outputs(":prepare_data_channel")
+    deps = [
+      ":prepare_data_channel",
+      "//base",
+      "//net",
+      "//remoting/base",
+      "//remoting/base:logging",
+      "//remoting/protocol",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+
   action("prepare_transport") {
     script = "prepare_transport.py"
     inputs = [
@@ -128,9 +164,15 @@ if (is_win || is_linux || is_mac) {
   }
 
   source_set("session_transport") {
-    sources = get_target_outputs(":prepare_transport")
+    sources = get_target_outputs(":prepare_transport") + [
+      "host_video.cc",
+      "host_video.h",
+      "video_stats_sampler.cc",
+      "video_stats_sampler.h",
+    ]
     deps = [
       ":prepare_transport",
+      ":session_data_channel",
       ":desktop_field_trials",
       ":runtime",
       "//base",
@@ -181,7 +223,7 @@ if (is_win || is_linux || is_mac) {
       "tls.cc",
       "tls.h",
     ]
-    public_deps = [ ":invitation", ":diagnostics" ]
+    public_deps = [ ":invitation", ":diagnostics", ":video_rate" ]
     deps = [
       ":prepare_turn_tls",
       "//base",
@@ -214,4 +256,12 @@ if (is_mac || is_linux) {
     sources = [ "posix/audio_manager.cc", "posix/audio_manager.h" ]
     public_deps = [ "//media", "//base" ]
   }
+}
+
+source_set("video_viewport") {
+  sources = [
+    "video_viewport.cc",
+    "video_viewport.h",
+  ]
+  deps = [ "//base" ]
 }

@@ -113,7 +113,7 @@ class ServiceConfig {
     }
     constexpr std::string_view keys[] = {
         "LOG_FILE", "LOG_LEVEL", "MAX_ROOMS", "MAX_WORKERS",
-        "OPENS_PER_MINUTE", "CLAIM_MISSES_PER_MINUTE", "TURN_SECRET",
+        "OPENS_PER_MINUTE", "CLAIM_MISSES_PER_MINUTE", "TURN_SECRET", "TURN_MAX_RATE_KBPS",
         "ALLOW_GUEST_HOSTS", "GUEST_OPENS_PER_MINUTE", "MAX_GUEST_ROOMS_PER_SOURCE"};
     for (auto line : base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
                                             base::SPLIT_WANT_NONEMPTY)) {
@@ -343,6 +343,10 @@ int Run(const ServiceConfig& config) {
   }
   TurnConfig turn;
   turn.relay_only = cmd->HasSwitch("relay-only");
+  if (!limit("turn-max-rate-kbps", "TURN_MAX_RATE_KBPS", turn.max_rate_kbps, 100000)) {
+    LOG(ERROR) << "Expected --turn-max-rate-kbps in [1, 100000].";
+    return 1;
+  }
   if (cmd->HasSwitch("turn-endpoint")) {
     if (cmd->HasSwitch("turn-urls")) {
       LOG(ERROR) << "Choose either --turn-urls or --turn-endpoint.";

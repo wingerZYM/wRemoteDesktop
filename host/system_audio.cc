@@ -10,6 +10,7 @@
 #include "base/mac/mac_util.h"
 #endif
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/shared/system_audio.h"
 #include "remoting/protocol/audio_source.h"
 
 namespace remote_desktop {
@@ -33,6 +34,7 @@ class SystemAudioSource final : public remoting::protocol::AudioSource {
     auto& commands = Commands();
     {
       base::AutoLock lock(commands.lock);
+      system_audio_requested.store(false);
       commands.change.Reset();
       commands.supported = false;
     }
@@ -65,10 +67,14 @@ class SystemAudioSource final : public remoting::protocol::AudioSource {
         capture_.reset();
       }
     }
+    if (!capture_) {
+      system_audio_requested.store(false);
+    }
     Status(capture_ ? "AUDIO_ON" : "AUDIO_ERROR");
   }
 
   void Failed() {
+    system_audio_requested.store(false);
     capture_.reset();
     Status("AUDIO_ERROR");
   }
@@ -104,6 +110,7 @@ void SetHostAudioEnabled(bool enabled) {
   auto& commands = Commands();
   base::AutoLock lock(commands.lock);
   if (commands.change && (commands.supported || !enabled)) {
+    system_audio_requested.store(enabled);
     commands.change.Run(enabled);
   } else {
     Status("AUDIO_UNAVAILABLE");

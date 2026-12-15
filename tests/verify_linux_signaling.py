@@ -19,8 +19,8 @@ from verify_product_version import product_version
 
 
 @contextmanager
-def running(command):
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE)
+def running(command, *, env=None, stderr=None):
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, env=env, stderr=stderr)
     try:
         with selectors.DefaultSelector() as poll:
             poll.register(proc.stdout, selectors.EVENT_READ)
