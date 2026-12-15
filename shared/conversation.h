@@ -9,6 +9,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/synchronization/lock.h"
+#include "base/timer/timer.h"
 #include "remote_desktop/app/l10n/language.h"
 #include "remote_desktop/shared/upload_dialog.h"
 #include "remoting/protocol/message_pipe.h"
@@ -88,7 +89,9 @@ class Conversation {
                      uint64_t size,
                      base::RepeatingClosure accept,
                      base::RepeatingClosure cancel);
-  void FileStatus(uint64_t id, l10n::Message status, FilePhase phase,
+  void FileStatus(uint64_t id,
+                  l10n::Message status,
+                  FilePhase phase,
                   int progress_percent = 0);
   void FileName(uint64_t id, std::string name, uint64_t size);
   void FileAction(uint64_t id, bool accept);
@@ -118,6 +121,9 @@ class ChatChannel final : public remoting::protocol::MessagePipe::EventHandler {
   void OnMessageReceived(
       std::unique_ptr<remoting::CompoundBuffer> message) override;
   void Send(std::string text);
+  void SendDiagnostics();
+  base::RepeatingTimer diagnostics_timer_;
+  bool peer_diagnostics_ = false;
   std::unique_ptr<remoting::protocol::MessagePipe> pipe_;
   bool open_ = false;
   uint64_t sent_ = 0, received_ = 0;

@@ -1,9 +1,14 @@
+#include "remote_desktop/app/support/ui.h"
+#include "remote_desktop/shared/video_measurements.h"
+#include "remote_desktop/shared/diagnostics.h"
+#include "remote_desktop/shared/win/resource_ids.h"
 #include "base/strings/utf_string_conversions.h"
 #include "remote_desktop/viewer/viewer_window.h"
 
 #include <windows.h>
 #include <windowsx.h>
 
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -13,7 +18,11 @@
 #include "base/files/file.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
+#include "remote_desktop/viewer/win/quality_menu.h"
 #include "remote_desktop/viewer/win/d2d_renderer.h"
+#if defined(WRD_NATIVE_VIDEO)
+#include "remote_desktop/viewer/win/h264/native_frame.h"
+#endif
 #include "base/functional/bind.h"
 #include "viewer_client.h"
 #include "remote_desktop/shared/runtime.h"
@@ -28,6 +37,8 @@
 #include "remote_desktop/app/l10n/language.h"
 
 namespace loc = remote_desktop::l10n;
+namespace support = remote_desktop::support;
+namespace diagnostics = remote_desktop::diagnostics;
 using loc::Id;
 using loc::Wide;
 
@@ -39,6 +50,7 @@ class Window final : public remote_desktop::ViewerWindow {
   explicit Window(base::RepeatingClosure quit, bool first_frame)
       : quit_(std::move(quit)), first_frame_(first_frame) {}
   ~Window() override {
+    support::CloseWinWindows(hwnd_);
     if (hwnd_)
       DestroyWindow(hwnd_);
   }
@@ -57,8 +69,9 @@ class Window final : public remote_desktop::ViewerWindow {
     WNDCLASSW cls{};
     cls.lpfnWndProc = Proc;
     cls.hInstance = GetModuleHandleW(nullptr);
-    cls.lpszClassName = L"ChromiumRemoteDesktopViewer";
+    cls.lpszClassName = WRD_VIEWER_WINDOW_CLASS;
     cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    cls.hIcon = LoadIconW(cls.hInstance, MAKEINTRESOURCEW(IDI_WRD_APP));
     if (!RegisterClassW(&cls))
       return false;
     hwnd_ = CreateWindowW(
@@ -79,6 +92,9 @@ class Window final : public remote_desktop::ViewerWindow {
       if (bar) DestroyMenu(bar);
       return false;
     }
+    HMENU tools = CreatePopupMenu();
+    support::AppendWinMenu(tools);
+    AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(tools), Wide(Id::kAppMenu));
     AppendMenuW(bar, MF_GRAYED | MF_STRING, kResolution, L"");
     AppendMenuW(bar, MF_STRING | MF_RIGHTJUSTIFY, kDisconnect, Wide(Id::kDisconnect));
     if (!SetMenu(hwnd_, bar)) {
@@ -86,11 +102,34 @@ class Window final : public remote_desktop::ViewerWindow {
       return false;
     }
     DrawMenuBar(hwnd_);
+    // Opening is hidden until the first frame. The placeholder window has no
+    // relationship to the video area selected by SizeToFrame().
+    const auto available = AvailableVideoArea();
+    client_->SetVideoViewport(available);
     return true;
   }
 
   void Pump() override {
     if (hwnd_ && client_) {
+      const auto now = base::TimeTicks::Now();
+      if (now >= next_feedback_) {
+        next_feedback_ = now + base::Milliseconds(100);
+        quality_menu_.Refresh(hwnd_, client_->QualityAvailable());
+        if (client_->FeedbackSupported())
+          client_->PollVideoFeedback(VideoVisible(), quality_menu_.selected());
+      }
+      if (viewport_due_ && base::TimeTicks::Now() >= *viewport_due_) {
+        viewport_due_.reset();
+        RECT area{};
+        if (saw_frame_ && !IsIconic(hwnd_) && GetClientRect(hwnd_, &area)) {
+          const remote_desktop::VideoViewport size{static_cast<int>(area.right),
+                                                   static_cast<int>(area.bottom)};
+          if (size.valid() && size != last_viewport_) {
+            last_viewport_ = size;
+            client_->SetVideoViewport(size);
+          }
+        }
+      }
       if (metrics_.IsValid() && saw_frame_)
         ReportFrames();
       HMENU menu = GetMenu(hwnd_);
@@ -106,6 +145,9 @@ class Window final : public remote_desktop::ViewerWindow {
                     kDisconnect, Wide(Id::kDisconnect));
         if (GetMenuState(menu, kSend, MF_BYCOMMAND) != UINT(-1))
           ModifyMenuW(menu, kSend, MF_BYCOMMAND | MF_STRING, kSend, Wide(Id::kSendFile));
+        support::RefreshWinMenu(GetSubMenu(menu, 1));
+        ModifyMenuW(menu, 1, MF_BYPOSITION | MF_POPUP, reinterpret_cast<UINT_PTR>(GetSubMenu(menu, 1)), Wide(Id::kAppMenu));
+        quality_menu_.Refresh(hwnd_, client_->QualityAvailable(), true);
         UpdateDisplayMenu(true);
         DrawMenuBar(hwnd_);
       } else {
@@ -170,6 +212,11 @@ class Window final : public remote_desktop::ViewerWindow {
   }
   void DrawFrame(std::unique_ptr<webrtc::DesktopFrame> frame,
                  base::OnceClosure done) override {
+    if (!frame || frame->size().is_empty() || !HasPixels(frame.get())) {
+      std::move(done).Run();
+      return;
+    }
+    remote_desktop::diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
     ++frame_number_;
     if (hwnd_ && (!frame_ || !frame_->size().equals(frame->size()))) {
       const std::wstring size = std::to_wstring(frame->size().width()) + L" × " +
@@ -196,6 +243,32 @@ class Window final : public remote_desktop::ViewerWindow {
   }
 
  private:
+  static bool HasPixels(webrtc::DesktopFrame* frame) {
+#if defined(WRD_NATIVE_VIDEO)
+    if (remote_desktop::NativeFrame::From(frame))
+      return true;
+#endif
+    return frame->data() != nullptr;
+  }
+
+  bool VideoVisible() const {
+    if (!displayed_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_) ||
+        GetForegroundWindow() != hwnd_)
+      return false;
+    RECT rect{};
+    if (!GetClientRect(hwnd_, &rect) || IsRectEmpty(&rect))
+      return false;
+    // Ignore partially covered windows, including owned dialogs.
+    for (int x : {1, 2, 3}) {
+      for (int y : {1, 2, 3}) {
+        POINT p{rect.right * x / 4, rect.bottom * y / 4};
+        if (!ClientToScreen(hwnd_, &p) || WindowFromPoint(p) != hwnd_)
+          return false;
+      }
+    }
+    return true;
+  }
+
   void UpdateDisplayMenu(bool force = false) {
     const auto& displays = client_->displays();
     if (!force && menu_revision_ == displays.revision()) return;
@@ -237,6 +310,17 @@ class Window final : public remote_desktop::ViewerWindow {
     const auto rect = remote_desktop::FitVideo(r.right, r.bottom, size.width(), size.height());
     return {static_cast<LONG>(rect.x), static_cast<LONG>(rect.y),
             static_cast<LONG>(rect.x + rect.width), static_cast<LONG>(rect.y + rect.height)};
+  }
+  remote_desktop::VideoViewport AvailableVideoArea() const {
+    MONITORINFO info{sizeof(info)};
+    RECT chrome{};
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &info) ||
+        !AdjustWindowRectExForDpi(&chrome, GetWindowLongW(hwnd_, GWL_STYLE),
+                                 GetMenu(hwnd_) != nullptr,
+                                 GetWindowLongW(hwnd_, GWL_EXSTYLE), GetDpiForWindow(hwnd_)))
+      return {};
+    return {static_cast<int>(info.rcWork.right - info.rcWork.left - (chrome.right - chrome.left)),
+            static_cast<int>(info.rcWork.bottom - info.rcWork.top - (chrome.bottom - chrome.top))};
   }
   void SizeToFrame() {
     MONITORINFO info{sizeof(info)};
@@ -309,6 +393,10 @@ class Window final : public remote_desktop::ViewerWindow {
     }
     if (msg == WM_ENTERMENULOOP)
       ReleaseInput();
+    if (msg == WM_COMMAND && !lp && support::HandleWinCommand(hwnd, LOWORD(wp)))
+      return 0;
+    if (msg == WM_COMMAND && !lp && quality_menu_.Handle(LOWORD(wp)))
+      return 0;
     if (msg == WM_COMMAND && !lp && LOWORD(wp) >= kFirstDisplay) {
       const size_t index = LOWORD(wp) - kFirstDisplay;
       if (client_ && index < menu_ids_.size())
@@ -348,8 +436,10 @@ class Window final : public remote_desktop::ViewerWindow {
       ReleaseButtons();
     if (msg == WM_ERASEBKGND)
       return 1;
-    if (msg == WM_SIZE)
+    if (msg == WM_SIZE || msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED) {
+      viewport_due_ = base::TimeTicks::Now() + base::Milliseconds(300);
       InvalidateRect(hwnd, nullptr, FALSE);
+    }
     if (msg == WM_DPICHANGED) {
       const auto* rect = reinterpret_cast<const RECT*>(lp);
       SetWindowPos(hwnd, nullptr, rect->left, rect->top, rect->right - rect->left,
@@ -361,10 +451,35 @@ class Window final : public remote_desktop::ViewerWindow {
       bool retry = false;
       HDC dc = BeginPaint(hwnd, &ps);
       if (frame_ && !IsRectEmpty(&ps.rcPaint)) {
-        auto start = metrics_.IsValid() ? base::TimeTicks::Now() : base::TimeTicks();
+        const auto start = base::TimeTicks::Now();
         auto video = VideoRect(hwnd);
         HRESULT hr = S_OK;
-        if (mode_ == kDirect2d) {
+        bool gpu_handled = false;
+#if defined(WRD_NATIVE_VIDEO)
+        if (auto* native = remote_desktop::NativeFrame::From(frame_.get())) {
+          if (mode_ == kDirect2d) {
+            if (!d2d_)
+              d2d_ = std::make_unique<remote_desktop::D2dRenderer>();
+            hr = d2d_->PaintNv12(hwnd, video, native->texture(),
+                                 native->size().width(), native->size().height());
+            gpu_handled = SUCCEEDED(hr);
+          }
+          if (!gpu_handled) {
+            d2d_.reset();
+            if (FAILED(hr)) {
+              remote_desktop::Status("VIDEO_RENDER_FALLBACK hr=" +
+                                     std::to_string(static_cast<unsigned long>(hr)));
+            }
+            auto copy = native->Fallback();
+            if (!copy) {
+              EndPaint(hwnd, &ps);
+              return 0;
+            }
+            frame_ = std::move(copy);
+          }
+        }
+#endif
+        if (!gpu_handled && mode_ == kDirect2d) {
           if (!d2d_)
             d2d_ = std::make_unique<remote_desktop::D2dRenderer>();
           hr = d2d_->Paint(hwnd, video, frame_->data(), frame_->size().width(),
@@ -392,6 +507,14 @@ class Window final : public remote_desktop::ViewerWindow {
           hr = S_OK;
         }
         if (hr == S_OK) {
+          const char* renderer = mode_ == kDirect2d && !retry ? "Direct2D" : "GDI";
+          if (feedback_serial_ != frame_number_) {
+            feedback_serial_ = frame_number_;
+            remote_desktop::VideoMeasurements::Get().Present(
+                (base::TimeTicks::Now() - start).InMicroseconds(),
+                gpu_handled ? 1 : mode_ == kDirect2d && !retry ? 2 : 3);
+          }
+          diagnostics::PaintedFrame(gpu_handled ? "D3D11" : renderer, frame_number_);
           displayed_ = true;
           if (metrics_.IsValid() && last_painted_frame_ != frame_number_) {
             last_painted_frame_ = frame_number_;
@@ -511,8 +634,11 @@ class Window final : public remote_desktop::ViewerWindow {
   std::wstring menu_title_;
   static constexpr UINT kResolution = 703;
   static constexpr UINT kDisconnect = 704;
-  static constexpr UINT kChat = 702;
+  static constexpr UINT kChat = IDM_WRD_VIEWER_CHAT;
   static constexpr UINT kSend = 701;
+  remote_desktop::QualityMenu quality_menu_;
+  uint64_t feedback_serial_ = 0;
+  base::TimeTicks next_feedback_;
   static constexpr UINT kFirstDisplay = 1000;
   HMENU display_menu_ = nullptr;  // Owned by the window's menu bar.
   std::vector<int64_t> menu_ids_;
@@ -520,6 +646,8 @@ class Window final : public remote_desktop::ViewerWindow {
   unsigned menu_revision_ = 0;
   bool displayed_ = false;
   const bool first_frame_;
+  std::optional<base::TimeTicks> viewport_due_;
+  remote_desktop::VideoViewport last_viewport_;
   bool saw_frame_ = false;
   HWND hwnd_ = nullptr;
   raw_ptr<remoting::RemotingClient> client_ = nullptr;

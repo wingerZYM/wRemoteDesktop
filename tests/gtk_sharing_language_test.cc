@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
   CHECK(SetLanguage(Language::kEnglish));
   auto* launcher = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   unsigned changes = 0;
-  InstallGtkLauncherMenu(GTK_WINDOW(launcher), gtk_label_new(""), Id::kHostCaption,
+  InstallGtkLauncherMenu(GTK_WINDOW(launcher), gtk_label_new(""),
                          [&] { ++changes; });
   auto first_child = [](GtkWidget* parent) {
     auto* children = gtk_container_get_children(GTK_CONTAINER(parent));

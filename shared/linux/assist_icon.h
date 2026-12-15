@@ -16,4 +16,11 @@ inline GdkPixbuf* CreateAssistIcon() {
   return icon;
 }
 
+inline void SetAssistWindowIcon(GtkWindow* window) {
+  if (auto* icon = CreateAssistIcon()) {
+    gtk_window_set_icon(window, icon);
+    g_object_unref(icon);
+  }
+}
+
 }  // namespace remote_desktop

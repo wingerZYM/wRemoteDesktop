@@ -1,11 +1,14 @@
 // The production Win32 launcher owns the controls, timers, pipe and Job.
 // Only the session child is replaced.
 #include <windows.h>
+#include <string>
 
 #include "remote_desktop/host/host.h"
 #include "remote_desktop/shared/runtime.h"
 
 namespace remote_desktop {
+int RunViewer(std::string) { return 2; }
+
 int RunHost() {
   if (GetEnvironmentVariableW(L"WRD_TEST_HOST_CHAT_FAILURE", nullptr, 0)) {
     Status("CONNECTED");

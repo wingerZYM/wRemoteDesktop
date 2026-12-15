@@ -26,11 +26,13 @@
 #include "base/threading/platform_thread.h"
 #include "media/base/win/mf_initializer.h"
 #include "remote_desktop/host/codec/encoder.h"
-#include "remote_desktop/host/win/h264/gpu_encoder.h"
 #include "remote_desktop/host/win/h264/rate_control.h"
 #include "remote_desktop/tests/av1_rtp.h"
+#include "remote_desktop/tests/vea_rate_check.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #include "remote_desktop/viewer/win/d2d_renderer.h"
 #include "remote_desktop/viewer/win/h264/decoder.h"
+#include "remote_desktop/viewer/win/h264/native_frame.h"
 #include "remoting/codec/webrtc_video_encoder_av1.h"
 #include "remoting/protocol/webrtc_video_encoder_factory.h"
 #include "third_party/libyuv/include/libyuv/convert_argb.h"
@@ -54,10 +56,15 @@ class D2dRendererTestApi {
     if (FAILED(renderer.swap_chain_->GetBuffer(0, IID_PPV_ARGS(&back)))) {
       return false;
     }
-    if (!staging_) {
-      ComPtr<ID3D11Device> device;
-      back->GetDevice(&device);
-      device->GetImmediateContext(&context_);
+    // A fallback from native NV12 to Direct2D changes the swap chain's
+    // device. Read the new back buffer with its own immediate context.
+    ComPtr<ID3D11Device> device, previous;
+    back->GetDevice(&device);
+    if (staging_)
+      staging_->GetDevice(&previous);
+    if (device.Get() != previous.Get()) {
+      staging_.Reset();
+      device->GetImmediateContext(context_.ReleaseAndGetAddressOf());
       D3D11_TEXTURE2D_DESC desc{};
       desc.Width = 2;
       desc.Height = desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
@@ -171,7 +178,7 @@ class FailAfterFirstFrame final : public Encoder {
 // including the low capture cadence that amplifies the Intel MFT's CBR update.
 bool CheckHardwareRateChanges(bool driver_control) {
   constexpr int width = 1920, height = 1080, frames = 96;
-  auto gpu = remoting::WindowsDesktopGpuEncoder::CreateIfSupported(
+  auto gpu = remote_desktop::CreateVeaEncoder(
       webrtc::kVideoCodecH264, {width, height}, 30);
   if (!gpu) {
     return false;
@@ -299,6 +306,27 @@ void RoundTrip(webrtc::VideoDecoderFactory& factory,
   decoder->Release();
 }
 
+void CheckDecoderFormatOrder() {
+  using remote_desktop::DesktopDecoderFormats;
+  using remote_desktop::H264DecodeSupport;
+  const auto h264 = remote_desktop::DesktopH264Format();
+  const auto av1 = webrtc::SdpVideoFormat::AV1Profile0();
+  const auto vp8 = webrtc::SdpVideoFormat::VP8();
+  const std::vector<webrtc::SdpVideoFormat> builtin = {vp8, h264, av1};
+  CHECK(DesktopDecoderFormats(builtin, H264DecodeSupport::kHardware, false) ==
+        (std::vector{h264, av1, vp8}));
+  CHECK(DesktopDecoderFormats(builtin, H264DecodeSupport::kSoftware, false) ==
+        (std::vector{av1, h264, vp8}));
+  CHECK(DesktopDecoderFormats(builtin, H264DecodeSupport::kUnavailable,
+                              false) == (std::vector{av1, vp8}));
+  CHECK(DesktopDecoderFormats({vp8}, H264DecodeSupport::kSoftware, false) ==
+        (std::vector{h264, vp8}));
+  CHECK(DesktopDecoderFormats(builtin, H264DecodeSupport::kSoftware, true) ==
+        (std::vector{h264}));
+  CHECK(DesktopDecoderFormats(builtin, H264DecodeSupport::kUnavailable, true)
+            .empty());
+}
+
 void CheckFormats(const webrtc::VideoDecoderFactory& viewer) {
   auto host =
       remoting::protocol::WebrtcVideoEncoderFactory().GetSupportedFormats();
@@ -407,8 +435,20 @@ class MovingOutput final : public webrtc::DecodedImageCallback {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
-    const HRESULT hr = renderer_.Paint(window_, dest, bgra_.data(), 1280, 720,
-                                       1280 * 4, count + 1);
+    auto native = remote_desktop::NativeFrame::Wrap(*frame.video_frame_buffer());
+    HRESULT hr;
+    if (native) {
+      CHECK_EQ(remote_desktop::NativeFrame::From(native.get()), native.get());
+      hr = renderer_.PaintNv12(window_, dest, native->texture(), 1280, 720);
+      ++native_count;
+      if (id == 89) {
+        auto cpu = native->Fallback();
+        CHECK(cpu && cpu->data() && !remote_desktop::NativeFrame::From(cpu.get()));
+        CHECK_GT(*cpu->GetFrameDataAtPos({x + 16, 10}), 210);
+      }
+    } else {
+      hr = renderer_.Paint(window_, dest, bgra_.data(), 1280, 720, 1280 * 4, count + 1);
+    }
     CHECK(hr == S_OK || hr == DXGI_STATUS_OCCLUDED);
     if (hr == S_OK) {
       ++presented;
@@ -420,6 +460,7 @@ class MovingOutput final : public webrtc::DecodedImageCallback {
     ++count;
     return 0;
   }
+  unsigned native_count = 0;
   int presented = 0;
   uint32_t expected = 0;
   int count = 0;
@@ -497,11 +538,16 @@ void CheckViewerHardware(bool av1, uint32_t lose_after) {
              !lose_after || i < lose_after);
   }
   CHECK_EQ(requests, lose_after ? 1u : 0u);
+  const auto renderer =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII("viewer-renderer");
+  const bool readback = renderer == "gdi" || renderer == "d2d";
+  CHECK_EQ(out.native_count, readback ? 0u : (lose_after ? lose_after : 90u));
   std::cout << "PASS " << (av1 ? "AV1" : "H264")
             << " hardware=" << (lose_after ? lose_after : 90)
             << " software=" << (lose_after ? 89 - lose_after : 0)
             << " keyframe_requests=" << requests
             << " verified_and_drawn=" << out.count
+            << " native=" << out.native_count
             << " presented=" << out.presented << std::endl;
   decoder->Release();
 }
@@ -509,12 +555,13 @@ void CheckViewerHardware(bool av1, uint32_t lose_after) {
 void RunTests() {
   auto factory = remote_desktop::WithWindowsVideoDecoders(
       webrtc::CreateBuiltinVideoDecoderFactory());
+  CheckDecoderFormatOrder();
   CheckFormats(*factory);
   std::puts(
       "PASS negotiated formats with current and legacy Windows Viewer "
       "factories");
   auto hardware = [](webrtc::VideoCodecType codec) {
-    return remoting::WindowsDesktopGpuEncoder::CreateIfSupported(
+    return remote_desktop::CreateVeaEncoder(
         codec, {1280, 720}, 30);
   };
   RoundTrip(*factory, webrtc::kVideoCodecAV1, Failure::kNone);
@@ -548,7 +595,7 @@ void RunTests() {
   if (!path.empty()) {
     std::string pixels;
     CHECK(base::ReadFileToStringWithMaxSize(path, &pixels, 3360u * 2100 * 4));
-    auto gpu = remoting::WindowsDesktopGpuEncoder::CreateIfSupported(
+    auto gpu = remote_desktop::CreateVeaEncoder(
         webrtc::kVideoCodecH264, {1920, 1080}, 30);
     CHECK(gpu);
     remoting::WebrtcVideoEncoderAV1 av1;
@@ -575,11 +622,13 @@ int main(int argc, char** argv) {
   const bool require_hardware =
       base::CommandLine::ForCurrentProcess()->HasSwitch("require-av1-hardware");
   int result = 0;
-  if (driver_control || base::CommandLine::ForCurrentProcess()->HasSwitch(
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("check-vea-rates")) {
+    remote_desktop::test::CheckVeaRates();
+  } else if (driver_control || base::CommandLine::ForCurrentProcess()->HasSwitch(
                             "require-h264-rate-changes")) {
     result = CheckHardwareRateChanges(driver_control) ? 0 : 1;
   } else if (require_hardware &&
-             !remoting::WindowsDesktopGpuEncoder::CreateIfSupported(
+             !remote_desktop::CreateVeaEncoder(
                  webrtc::kVideoCodecAV1, {1280, 720}, 30)) {
     std::puts("No compatible AV1 hardware profile (1280x720 at 30 fps)");
     result = 2;

@@ -1,6 +1,7 @@
 #include "remote_desktop/host/linux/wayland_strategy.h"
 
 #include <linux/input-event-codes.h>
+#include <signal.h>
 
 #include <algorithm>
 #include <cmath>
@@ -9,11 +10,13 @@
 #include "base/containers/flat_set.h"
 #include "base/threading/sequence_bound.h"
 #include "remote_desktop/host/linux/wayland_clipboard.h"
+#include "remote_desktop/host/linux/wayland_input_queue.h"
+#include "remote_desktop/host/linux/wayland_portal.h"
 #include "remote_desktop/shared/clipboard_text.h"
+#include "remote_desktop/shared/linux/local_action.h"
+#include "remote_desktop/shared/runtime.h"
 #include "remoting/base/constants.h"
 #include "remoting/base/util.h"
-#include "remote_desktop/host/linux/wayland_portal.h"
-#include "remote_desktop/shared/linux/local_action.h"
 #include "remoting/host/desktop_display_info_loader.h"
 #include "remoting/host/desktop_display_info_monitor.h"
 #include "remoting/host/input_monitor/local_input_monitor.h"
@@ -27,14 +30,27 @@ namespace remote_desktop {
 namespace {
 using namespace remoting;
 
+void StopOnInputFailure(WaylandInputQueue::Result result) {
+  // A failed reply leaves the keyboard state unknown. Close the portal
+  // session instead of guessing which keys to resend or release.
+  using Result = WaylandInputQueue::Result;
+  Status(result == Result::kTimeout    ? "WAYLAND_INPUT_TIMEOUT"
+         : result == Result::kOverflow ? "WAYLAND_INPUT_OVERFLOW"
+                                       : "WAYLAND_INPUT_ERROR");
+  raise(SIGTERM);
+}
+
 class PortalInput final : public InputInjector {
  public:
   PortalInput(std::shared_ptr<const WaylandGrant> grant,
               scoped_refptr<base::SingleThreadTaskRunner> ui)
-      : grant_(std::move(grant)), ui_(std::move(ui)) {}
+      : grant_(std::move(grant)),
+        ui_(std::move(ui)),
+        input_(grant_->bus, grant_->session, base::BindOnce(&StopOnInputFailure)) {}
   void Start(std::unique_ptr<protocol::ClipboardStub> client) override {
-    if (client && grant_->clipboard_enabled)
+    if (client && grant_->clipboard_enabled) {
       clipboard_.emplace(ui_, grant_, std::move(client));
+    }
   }
   void InjectClipboardEvent(const protocol::ClipboardEvent& event) override {
     if (clipboard_ && event.mime_type() == kMimeTypeTextUtf8 &&
@@ -49,16 +65,21 @@ class PortalInput final : public InputInjector {
     if (!key.has_usb_keycode() || !key.has_pressed()) {
       return;
     }
-    auto code = ui::KeycodeConverter::DomCodeToEvdevCode(
+    const int code = ui::KeycodeConverter::DomCodeToEvdevCode(
         ui::KeycodeConverter::UsbKeycodeToDomCode(key.usb_keycode()));
-    if (code > 0 && code != kWaylandLocalKey &&
-        ForwardTransition(pressed_keys_, code, key.pressed())) {
-      Notify("NotifyKeyboardKeycode",
-             g_variant_new("(oa{sv}iu)", grant_->session.c_str(), nullptr, code,
-                           static_cast<guint>(key.pressed())));
-    }
+    input_.Key(code, key.pressed());
   }
   void InjectMouseEvent(const protocol::MouseEvent& event) override {
+    if (wayland_panel_open.load() &&
+        (!event.has_button_down() || event.button_down())) {
+      return;
+    }
+    input_.Pointer(base::BindOnce(&PortalInput::DispatchMouse,
+                                  base::Unretained(this), event));
+  }
+
+ private:
+  void DispatchMouse(const protocol::MouseEvent& event) {
     const char* path = grant_->session.c_str();
     // Permit button-up for an already-held remote button when the panel
     // takes over. Suppress motion, new presses and scroll until it closes.
@@ -101,8 +122,9 @@ class PortalInput final : public InputInjector {
         default:
           return;
       }
-      if (!ForwardTransition(pressed_buttons_, button, event.button_down()))
+      if (!ForwardTransition(pressed_buttons_, button, event.button_down())) {
         return;
+      }
       Notify("NotifyPointerButton",
              g_variant_new("(oa{sv}iu)", path, nullptr, button,
                            static_cast<guint>(event.button_down())));
@@ -115,18 +137,20 @@ class PortalInput final : public InputInjector {
     }
   }
 
- private:
   // A remote release must correspond to a press this injector actually
   // forwarded. In particular it cannot release a key held by the local user.
-  static bool ForwardTransition(base::flat_set<int>& pressed, int code, bool down) {
-    if (!down)
+  static bool ForwardTransition(base::flat_set<int>& pressed,
+                                int code,
+                                bool down) {
+    if (!down) {
       return pressed.erase(code) != 0;
-    if (wayland_panel_open.load())
+    }
+    if (wayland_panel_open.load()) {
       return false;
+    }
     pressed.insert(code);
     return true;
   }
-  base::flat_set<int> pressed_keys_;
   base::flat_set<int> pressed_buttons_;
 
   void Notify(const char* method, GVariant* args) {
@@ -139,6 +163,7 @@ class PortalInput final : public InputInjector {
   std::shared_ptr<const WaylandGrant> grant_;
   scoped_refptr<base::SingleThreadTaskRunner> ui_;
   base::SequenceBound<WaylandClipboard> clipboard_;
+  WaylandInputQueue input_;
 };
 
 class SelectedDisplay final : public DesktopDisplayInfoLoader {

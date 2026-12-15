@@ -1,3 +1,5 @@
+#include "remote_desktop/app/support/ui.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/viewer/viewer_window.h"
 
 #include <gtk/gtk.h>
@@ -12,6 +14,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/functional/bind.h"
+#include "remote_desktop/shared/linux/assist_icon.h"
 #include "remote_desktop/shared/linux/upload_dialog.h"
 #include "remote_desktop/shared/linux/conversation_panel.h"
 #include "remote_desktop/shared/runtime.h"
@@ -64,6 +67,7 @@ class Window final : public ViewerWindow {
       return G_SOURCE_CONTINUE;
     }, this);
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    SetAssistWindowIcon(GTK_WINDOW(window_.get()));
     gtk_window_set_title(GTK_WINDOW(window_.get()), loc::WindowTitle(Id::kDesktopTitle).c_str());
     gtk_window_set_default_size(GTK_WINDOW(window_.get()), 960, 540);
     client_ = client;
@@ -90,6 +94,7 @@ class Window final : public ViewerWindow {
                           GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget* bar = gtk_menu_bar_new();
+    gtk_menu_shell_append(GTK_MENU_SHELL(bar), support::GtkMenu(GTK_WINDOW(window_.get())));
     bar_ = bar;
     menu_item_ = gtk_menu_item_new_with_label(Tr(Id::kDisplay));
     display_menu_ = gtk_menu_new();
@@ -125,6 +130,7 @@ class Window final : public ViewerWindow {
         this);
     gtk_box_pack_start(GTK_BOX(box), drawing_, TRUE, TRUE, 0);
     chat_window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    SetAssistWindowIcon(GTK_WINDOW(chat_window_.get()));
     gtk_window_set_title(GTK_WINDOW(chat_window_.get()), Tr(Id::kChat));
     gtk_window_set_default_size(GTK_WINDOW(chat_window_.get()), 460, 400);
     gtk_window_set_transient_for(GTK_WINDOW(chat_window_.get()), GTK_WINDOW(window_.get()));
@@ -214,6 +220,7 @@ class Window final : public ViewerWindow {
   void DrawFrame(std::unique_ptr<webrtc::DesktopFrame> frame,
                  base::OnceClosure done) override {
     if (frame && frame->data() && !frame->size().is_empty()) {
+      diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
       if (resolution_ && (!frame_ || !frame_->size().equals(frame->size()))) {
         const std::string size = std::to_string(frame->size().width()) + " × " +
                                  std::to_string(frame->size().height());
@@ -399,6 +406,7 @@ class Window final : public ViewerWindow {
       self->FallBack("OpenGL frame rendering failed");
       return FALSE;
     }
+    diagnostics::PaintedFrame("OpenGL", self->frame_serial_);
     self->displayed_ = true;
     return TRUE;
   }
@@ -420,6 +428,7 @@ class Window final : public ViewerWindow {
       cairo_scale(cr, double(rect.width) / w, double(rect.height) / h);
       cairo_set_source_surface(cr, image, 0, 0);
       cairo_paint(cr);
+      diagnostics::PaintedFrame("Cairo", self->frame_serial_);
       self->displayed_ = true;
       cairo_restore(cr);
       cairo_surface_destroy(image);

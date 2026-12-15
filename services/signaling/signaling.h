@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <vector>
+#include "remote_desktop/shared/video_rate.h"
 #include "remote_desktop/services/signaling/admission.h"
 #include "remote_desktop/shared/tls.h"
 namespace net { class IPEndPoint; }
@@ -16,6 +17,7 @@ struct TurnConfig {
   std::vector<std::string> relay_urls;
   std::string secret;
   bool relay_only = false;
+  unsigned max_rate_kbps = kTurnMaxKbps;
 };
 
 class SignalingServer {

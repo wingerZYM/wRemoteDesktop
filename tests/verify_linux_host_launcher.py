@@ -13,15 +13,13 @@ from tempfile import TemporaryDirectory
 from signaling_fixture import post
 from verify_linux_shell import Atspi, descendants, wait, window
 from verify_linux_signaling import running
-from verify_product_version import product_version
 
 
 @contextmanager
-def launcher(binary, profile, title):
-    process = subprocess.Popen([binary, f"--signaling-config={profile}"])
+def launcher(binary, profile, role):
+    process = subprocess.Popen([binary, f"--role={role}", f"--signaling-config={profile}"])
     try:
-        root = wait(lambda: window(process, f"{title} v{product_version()}", with_chromium=True),
-                    f"Missing {title} window")
+        root = wait(lambda: window(process, "wRemoteDesktop"), f"Missing {role} window")
         yield root
     finally:
         process.terminate()
@@ -30,6 +28,7 @@ def launcher(binary, profile, title):
 
 def control(root, role, name=None):
     return next((node for node in descendants(root) if node.get_role() == role and
+                 node.get_state_set().contains(Atspi.StateType.SHOWING) and
                  (name is None or node.get_name() == name)), None)
 
 
@@ -54,7 +53,7 @@ def check_timeout(host, binary, entry):
     try:
         proc = Path(f"/proc/{child}")
         assert (proc / "exe").samefile(binary)
-        assert b"--host-session" in (proc / "cmdline").read_bytes().split(b"\0")
+        assert {b"--desktop-session", b"--role=host"} <= set((proc / "cmdline").read_bytes().split(b"\0"))
         signal.pidfd_send_signal(fd, signal.SIGSTOP)
         begin = time.monotonic()
         click(host, "停止协助")
@@ -81,7 +80,7 @@ def verify(binaries, signaling, directory, timeout, expiry):
                "--port=0", "--allow-anonymous-hosts", f"--state-dir={directory}"]
     with running(command):
         shutil.copyfile(profile, host_config)
-        with launcher(binaries / "wRDHost", host_config, "远程桌面 · 被控端") as host:
+        with launcher(binaries / "wRemoteDesktop", host_config, "host") as host:
             entry = control(host, Atspi.Role.TEXT)
             used = set()
 
@@ -108,7 +107,7 @@ def verify(binaries, signaling, directory, timeout, expiry):
 
             click(host, "生成新协助码")
             second = ready()
-            with launcher(binaries / "wRDViewer", profile, "远程桌面 · 控制端") as viewer:
+            with launcher(binaries / "wRemoteDesktop", profile, "viewer") as viewer:
                 # A code copied as displayed, including its spaces, must reach
                 # the same signaling lease as the plain clipboard value.
                 assert control(viewer, Atspi.Role.TEXT).set_text_contents(text())
@@ -139,7 +138,7 @@ def verify(binaries, signaling, directory, timeout, expiry):
                 third = ready()
                 print("PASS expired code cleared; manual renewal in original window", flush=True)
             if timeout:
-                check_timeout(host, binaries / "wRDHost", entry)
+                check_timeout(host, binaries / "wRemoteDesktop", entry)
                 click(host, "生成新协助码")
                 third = ready()
             click(host, "停止协助")

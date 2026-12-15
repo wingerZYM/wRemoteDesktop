@@ -122,7 +122,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         profile = Path(temp) / "signaling.conf"
         profile.write_text(input().strip() + "\n", encoding="ascii")
-        app = subprocess.Popen([host, "--desktop-session", f"--signaling-config={profile}"],
+        app = subprocess.Popen([host, "--role=host", "--desktop-session", f"--signaling-config={profile}"],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         stack.callback(stop, app)
         lines = line_reader(app)
