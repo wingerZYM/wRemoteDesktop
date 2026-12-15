@@ -15,6 +15,7 @@
 #include "base/task/thread_pool.h"
 #include "media/base/mac/videotoolbox_helpers.h"
 #include "remote_desktop/host/codec/encoder.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/runtime.h"
 #include "third_party/dav1d/libdav1d/include/dav1d/dav1d.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
@@ -146,6 +147,7 @@ class VTEncoder final : public Encoder {
     session_ = std::move(candidate);
     size_ = size;
     bitrate_ = 0;
+    limit_supported_ = true;
     return true;
   }
 
@@ -157,15 +159,35 @@ class VTEncoder final : public Encoder {
       std::move(done).Run(EncodeResult::FRAME_SIZE_EXCEEDS_CAPABILITY, nullptr);
       return;
     }
-    const int bitrate = std::clamp(params.bitrate_kbps, 64, 100000) * 1000;
-    if (bitrate_ != bitrate &&
-        VTSessionSetProperty(session_.get(),
-                             kVTCompressionPropertyKey_AverageBitRate,
-                             (__bridge CFNumberRef) @(bitrate)) != noErr) {
-      std::move(done).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
-      return;
+    const int bitrate = std::clamp(params.bitrate_kbps, 1, 100000) * 1000;
+    if (bitrate_ != bitrate) {
+      if (VTSessionSetProperty(session_.get(), kVTCompressionPropertyKey_AverageBitRate,
+                               (__bridge CFNumberRef) @(bitrate)) != noErr) {
+        std::move(done).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
+        return;
+      }
+      ScopedCFTypeRef<CFTypeRef> value;
+      int applied = 0;
+      if (VTSessionCopyProperty(session_.get(), kVTCompressionPropertyKey_AverageBitRate,
+                                nullptr, value.InitializeInto()) == noErr &&
+          value && CFGetTypeID(value.get()) == CFNumberGetTypeID())
+        CFNumberGetValue(static_cast<CFNumberRef>(value.get()), kCFNumberIntType, &applied);
+      // Match WebRTC's VT encoder: allow a keyframe to borrow from the
+      // next frames but limit the total bytes emitted over one second.
+      // Some hardware supports only AverageBitRate.
+      if (limit_supported_) {
+        NSArray* limits = @[ @(int64_t{bitrate} * 3 / 16), @1 ];
+        const OSStatus status = VTSessionSetProperty(
+            session_.get(), kVTCompressionPropertyKey_DataRateLimits,
+            (__bridge CFArrayRef)limits);
+        if (status != noErr) {
+          limit_supported_ = false;
+          Status("VIDEO_VT_RATE_LIMIT osstatus=" + std::to_string(status));
+        }
+      }
+      diagnostics::VideoToolboxRate(applied);
+      bitrate_ = bitrate;
     }
-    bitrate_ = bitrate;
     auto pool = VTCompressionSessionGetPixelBufferPool(session_.get());
     ScopedCFTypeRef<CVPixelBufferRef> pixel;
     if (!pool ||
@@ -201,25 +223,34 @@ class VTEncoder final : public Encoder {
               base::span(frame->GetFrameDataAtPos({0, y}), row_size)));
     }
     CVPixelBufferUnlockBaseAddress(pixel.get(), 0);
+    const bool needs_keyframe = params.key_frame || resized;
+    done_ = std::move(done);
+    duration_ = std::max(params.duration, base::Microseconds(1));
+    key_retries_ = needs_keyframe ? 3 : 0;
+    retry_pixel_.reset(needs_keyframe ? pixel.get() : nullptr, base::scoped_policy::RETAIN);
+    Submit(pixel.get(), needs_keyframe);
+  }
+
+ private:
+  void Submit(CVPixelBufferRef pixel, bool needs_keyframe) {
     NSDictionary* options =
-        (params.key_frame || resized)
+        needs_keyframe
             ? @{(__bridge id)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
             : nil;
     auto runner = base::SequencedTaskRunner::GetCurrentDefault();
     auto weak = weak_.GetWeakPtr();
-    const auto duration = std::max(params.duration, base::Microseconds(1));
     const auto pts = CMTimeMake(timestamp_.InMicroseconds(), 1000000);
-    timestamp_ += duration;
-    done_ = std::move(done);
+    timestamp_ += duration_;
     VTEncodeInfoFlags flags = 0;
     OSStatus status = VTCompressionSessionEncodeFrameWithOutputHandler(
-        session_.get(), pixel.get(), pts,
-        CMTimeMake(duration.InMicroseconds(), 1000000),
+        session_.get(), pixel, pts,
+        CMTimeMake(duration_.InMicroseconds(), 1000000),
         (__bridge CFDictionaryRef)options, &flags,
         ^(OSStatus result, VTEncodeInfoFlags info, CMSampleBufferRef sample) {
           runner->PostTask(
               FROM_HERE,
-              base::BindOnce(&VTEncoder::OnOutput, weak, result, info,
+              base::BindOnce(&VTEncoder::OnOutput, weak, needs_keyframe, result,
+                             info,
                              ScopedCFTypeRef<CMSampleBufferRef>(
                                  sample, base::scoped_policy::RETAIN)));
         });
@@ -227,22 +258,52 @@ class VTEncoder final : public Encoder {
     // input can make every frame an IDR. The shared watchdog takes over if
     // this device cannot deliver a frame independently in real time.
     if (status != noErr || (flags & kVTEncodeInfo_FrameDropped)) {
-      std::move(done_).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
+      // A queued callback for this input must not consume the next callback.
+      weak_.InvalidateWeakPtrs();
+      FinishWithoutFrame("submit", needs_keyframe, status, flags);
     }
   }
 
- private:
-  void OnOutput(OSStatus status,
+  void FinishWithoutFrame(const char* stage,
+                          bool needs_keyframe,
+                          OSStatus status,
+                          VTEncodeInfoFlags flags) {
+    // H.264 retries a skipped IDR on the next capture in PreferredEncoder.
+    // Report the driver's intentional drop separately from a session error.
+    if (status == noErr && (flags & kVTEncodeInfo_FrameDropped) &&
+        (!needs_keyframe || codec_ == webrtc::kVideoCodecH264)) {
+      retry_pixel_.reset();
+      std::move(done_).Run(EncodeResult::SUCCEEDED, nullptr);
+      return;
+    }
+    // A rate-control drop can also coincide with a keyframe request. Retry
+    // that same pixel buffer with a fresh timestamp before switching codecs.
+    if (status == noErr && (flags & kVTEncodeInfo_FrameDropped) &&
+        needs_keyframe && key_retries_ > 0) {
+      --key_retries_;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&VTEncoder::RetryKeyFrame, weak_.GetWeakPtr()),
+          std::clamp(duration_, base::Milliseconds(10), base::Milliseconds(80)));
+      return;
+    }
+    Status(std::string("VIDEO_VT_ERROR stage=") + stage + " osstatus=" +
+           std::to_string(status) + " flags=" + std::to_string(flags));
+    std::move(done_).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
+  }
+
+  void RetryKeyFrame() { Submit(retry_pixel_.get(), true); }
+
+  void OnOutput(bool needs_keyframe,
+                OSStatus status,
                 VTEncodeInfoFlags flags,
                 ScopedCFTypeRef<CMSampleBufferRef> sample) {
     if (!done_) {
       return;
     }
-    auto packet = std::make_unique<EncodedFrame>();
     if (status != noErr || (flags & kVTEncodeInfo_FrameDropped) || !sample ||
         !CMSampleBufferDataIsReady(sample.get()) ||
         !CMSampleBufferGetFormatDescription(sample.get())) {
-      std::move(done_).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
+      FinishWithoutFrame("output", needs_keyframe, status, flags);
       return;
     }
     NSArray* attachments =
@@ -260,6 +321,8 @@ class VTEncoder final : public Encoder {
       std::move(done_).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
       return;
     }
+    retry_pixel_.reset();
+    auto packet = std::make_unique<EncodedFrame>();
     packet->codec = codec_;
     packet->dimensions = size_;
     packet->key_frame = key;
@@ -273,7 +336,11 @@ class VTEncoder final : public Encoder {
   media::video_toolbox::ScopedVTCompressionSessionRef session_;
   base::TimeDelta timestamp_;
   EncodeCallback done_;
+  ScopedCFTypeRef<CVPixelBufferRef> retry_pixel_;
+  base::TimeDelta duration_;
+  int key_retries_ = 0;
   int bitrate_ = 0;
+  bool limit_supported_ = true;
   base::WeakPtrFactory<VTEncoder> weak_{this};
 };
 
@@ -305,10 +372,8 @@ class AsyncVTEncoder final : public Encoder {
 };
 }  // namespace
 
-std::unique_ptr<Encoder> CreatePlatformHardwareEncoder(
-    webrtc::VideoCodecType codec,
-    webrtc::DesktopSize /*size*/,
-    int /*fps*/) {
+std::unique_ptr<Encoder> CreateNativeHardwareEncoder(
+    webrtc::VideoCodecType codec) {
   return std::make_unique<AsyncVTEncoder>(std::make_unique<VTEncoder>(codec));
 }
 }  // namespace remote_desktop

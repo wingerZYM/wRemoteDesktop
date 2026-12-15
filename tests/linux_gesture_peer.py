@@ -17,21 +17,21 @@ def main(viewer_path, profile, xdotool):
     config = Path(files.name) / "wRD"
     config.mkdir()
     (config / "language").write_text("zh-CN")
-    launcher = subprocess.Popen([viewer_path, "--signaling-config=" + profile],
+    launcher = subprocess.Popen([viewer_path, "--role=viewer", "--signaling-config=" + profile],
                                 env={**os.environ, "XDG_CONFIG_HOME": files.name,
                                      "GDK_BACKEND": "x11", "GDK_SCALE": "1"})
     try:
         Atspi.init()
         version = subprocess.check_output([viewer_path, "--version"], text=True).split()[1]
-        launcher_title = f"远程桌面 · 控制端 v{version}"
-        launcher_window = wait(lambda: window(launcher, launcher_title, with_chromium=True),
+        launcher_title = "wRemoteDesktop"
+        launcher_window = wait(lambda: window(launcher, launcher_title),
                                "Original GTK launcher missing")
         entry = control(launcher_window, Atspi.Role.TEXT)
         button = control(launcher_window, Atspi.Role.PUSH_BUTTON, "连接")
         children = Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children")
 
         def check_window():
-            current = window(launcher, launcher_title, with_chromium=True)
+            current = window(launcher, launcher_title)
             if not current or current.path != launcher_window.path:
                 raise RuntimeError("Original GTK launcher was closed or replaced")
 
@@ -39,7 +39,7 @@ def main(viewer_path, profile, xdotool):
             for child in children.read_text().split():
                 proc = Path("/proc") / child
                 try:
-                    if (b"--viewer-session" in (proc / "cmdline").read_bytes().split(b"\0")
+                    if ({b"--desktop-session", b"--role=viewer"} <= set((proc / "cmdline").read_bytes().split(b"\0"))
                             and (proc / "exe").samefile(viewer_path)):
                         return int(child)
                 except FileNotFoundError:

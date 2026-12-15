@@ -20,7 +20,11 @@ BEGIN
       VALUE "FileVersion", WRD_PRODUCT_VERSION
       VALUE "InternalName", WRD_PROGRAM_NAME
       VALUE "OriginalFilename", WRD_PROGRAM_NAME ".exe"
+#ifdef WRD_UNIFIED_CLIENT
+      VALUE "ProductName", "wRemoteDesktop"
+#else
       VALUE "ProductName", "wRD"
+#endif
       VALUE "ProductVersion", WRD_PRODUCT_VERSION
     END
   END

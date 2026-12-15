@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/win/resource_ids.h"
 #include "remote_desktop/app/l10n/language.h"
 #include "remote_desktop/shared/win/conversation_panel.h"
 
@@ -46,6 +47,7 @@ bool ConversationPanel::Create(HWND owner, base::RepeatingClosure send_file) {
   WNDCLASSW wc{};
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_WRD_APP));
   wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
   wc.lpfnWndProc = Proc;
   wc.lpszClassName = L"wRDConversation";
@@ -65,16 +67,29 @@ void ConversationPanel::Hide() {
 }
 
 void ConversationPanel::Toggle() {
-  if (!hwnd_)
+  if (!hwnd_) {
     return;
+  }
   if (visible() && GetForegroundWindow() == hwnd_ && !IsIconic(hwnd_)) {
     Hide();
     return;
   }
-  ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(hwnd_);
-  SetFocus(edit_);
-  seen_ = view_.notices;
+  Reveal(true);
+}
+
+void ConversationPanel::Reveal(bool activate) {
+  if (!visible() || IsIconic(hwnd_)) {
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  }
+  // A notification may be hidden behind another window even when visible.
+  // Raise it in the normal z-order without redirecting the user's typing.
+  SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  if (activate && SetForegroundWindow(hwnd_) &&
+      GetForegroundWindow() == hwnd_) {
+    SetFocus(edit_);
+    seen_ = view_.notices;
+  }
 }
 
 namespace {
@@ -175,8 +190,8 @@ void ConversationPanel::RenderHistory(const Conversation::View& next) {
   std::wstring transcript;
   for (const auto& [key, row] : rows_)
     transcript += row.text + L"\r\n" + row.metadata + L"\r\n";
-  LayoutHistory();
   SetWindowTextW(history_, transcript.c_str());
+  LayoutHistory();
 }
 
 void ConversationPanel::LayoutHistory() {
@@ -235,9 +250,8 @@ void ConversationPanel::LayoutHistory() {
     // filename or a full-length multi-line message, using its actual font.
     if (row.wrap_width != w - 2 * pad - icon_width) {
       row.wrap_width = std::max(1, w - 2 * pad - icon_width);
-      SetWindowPos(row.body, nullptr, x + pad, y + pad - scroll_y_,
-                   row.wrap_width, metric.tmHeight + 2,
-                   SWP_NOZORDER | SWP_NOACTIVATE);
+      SetWindowPos(row.body, nullptr, 0, 0, row.wrap_width, metric.tmHeight + 2,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
       int lines =
           static_cast<int>(SendMessageW(row.body, EM_GETLINECOUNT, 0, 0));
       row.body_height = std::max(1, lines) * metric.tmHeight + 2;
@@ -265,7 +279,13 @@ void ConversationPanel::ScrollTo(int position) {
   scroll_y_ = std::clamp(position, 0, max_scroll_);
   SetScrollPos(history_, SB_VERT, scroll_y_, TRUE);
   PositionRows();
-  InvalidateRect(history_, nullptr, FALSE);
+  InvalidateHistory();
+}
+
+void ConversationPanel::InvalidateHistory() {
+  // WS_CLIPCHILDREN keeps the bubbles and their read-only edits in separate
+  // paint regions. Repaint both after the final positions are known.
+  RedrawWindow(history_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 void ConversationPanel::PositionRows() {
@@ -275,13 +295,13 @@ void ConversationPanel::PositionRows() {
     OffsetRect(&r, 0, -scroll_y_);
     const int icon_width = row.file_id ? Scale(hwnd_, 27) : 0;
     MoveWindow(row.body, r.left + pad + icon_width, r.top + pad, row.wrap_width,
-               row.body_height, TRUE);
+               row.body_height, FALSE);
     int x = r.left + pad;
     int y = r.top + pad + row.body_height + Scale(hwnd_, 6);
     if (row.phase == Conversation::FilePhase::kTransferring)
       y += Scale(hwnd_, 10);
     if (row.accept) {
-      MoveWindow(row.accept, x, y, row.accept_width, Scale(hwnd_, 26), TRUE);
+      MoveWindow(row.accept, x, y, row.accept_width, Scale(hwnd_, 26), FALSE);
       if (row.stack_actions)
         y += Scale(hwnd_, 32);
       else
@@ -289,7 +309,7 @@ void ConversationPanel::PositionRows() {
     }
     if (row.cancel)
       MoveWindow(row.cancel, x, y, row.cancel_width,
-                 Scale(hwnd_, 26), TRUE);
+                 Scale(hwnd_, 26), FALSE);
   }
 }
 
@@ -447,14 +467,13 @@ void ConversationPanel::Refresh(bool can_send_file) {
       SetDlgItemTextW(hwnd_, kFile, l10n::Wide(Id::kSendFile));
       SetDlgItemTextW(hwnd_, kSend, l10n::Wide(Id::kSend));
     }
-    const bool reveal = next.notices > view_.notices &&
-                        (!visible() || IsIconic(hwnd_));
+    const bool reveal =
+        next.notices > view_.notices &&
+        (!visible() || IsIconic(hwnd_) || GetForegroundWindow() != hwnd_);
     RenderHistory(next);
     view_ = std::move(next);
     if (reveal) {
-      ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-      SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      Reveal(false);
       ScrollTo(max_scroll_);
     }
     EnableWindow(edit_, view_.online);
@@ -608,6 +627,9 @@ LRESULT ConversationPanel::Handle(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ACTIVATE:
       Editing(LOWORD(wp) != WA_INACTIVE);
+      if (LOWORD(wp) != WA_INACTIVE && history_) {
+        InvalidateHistory();
+      }
       break;
     case WM_SIZE: {
       const int pad = Scale(hwnd_, 8);

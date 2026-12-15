@@ -1,9 +1,15 @@
-#include "remote_desktop/shared/runtime.h"
-
 #include <windows.h>
+
+#include "base/no_destructor.h"
+#include "base/synchronization/lock.h"
+#include "remote_desktop/shared/diagnostics.h"
+#include "remote_desktop/shared/runtime.h"
 
 namespace remote_desktop {
 void Status(std::string_view line) {
+  diagnostics::Observe(line);
+  static base::NoDestructor<base::Lock> output_lock;
+  base::AutoLock lock(*output_lock);
   std::string record = std::string(line) + "\n";
   DWORD written;
   WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), record.data(),

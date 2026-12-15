@@ -3,10 +3,9 @@ import ctypes
 from ctypes import wintypes as win
 import hashlib
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 
-from verify_apps import callback, user, value, wait
+from verify_apps import callback, child_pids, user, value, wait
 
 
 def class_name(hwnd):
@@ -70,9 +69,9 @@ def set_picker_path(dialog, path):
 def host_session_pid(hwnd):
     host_pid = win.DWORD()
     user.GetWindowThreadProcessId(hwnd, ctypes.byref(host_pid))
-    query = f"""(Get-CimInstance Win32_Process -Filter "ParentProcessId={host_pid.value} AND Name='wRDHost.exe'").ProcessId"""
-    return int(subprocess.check_output(["powershell", "-NoProfile", "-Command", query],
-                                              creationflags=subprocess.CREATE_NO_WINDOW))
+    children = child_pids(host_pid.value, "wRemoteDesktop.exe") or child_pids(host_pid.value, "wRDHost.exe")
+    pid, = children
+    return pid
 
 
 def verify_files(hwnd, action, check_local_restart, host_send_only):
