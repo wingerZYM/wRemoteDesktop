@@ -7,6 +7,8 @@
 #include "remote_desktop/app/l10n/language.h"
 #import "remote_desktop/app/l10n/mac_language.h"
 #include "remote_desktop/app/settings/editor.h"
+#include "base/functional/bind.h"
+#include "remote_desktop/host/manual_control.h"
 #import "remote_desktop/host/mac/sharing_ui.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -39,11 +41,18 @@ NSWindow* SettingsWindow() {
 void CheckBar(NSButton* stop, CGFloat limit) {
   using namespace remote_desktop::l10n;
   NSView* bar = stop.superview;
+  auto& manual = remote_desktop::ManualControl::Get();
+  manual.Bind(base::BindRepeating([](bool) {}));
+  NSButton* pause = nil;
   NSButton* more = nil;
   for (NSView* view in bar.subviews) {
     if ([view isKindOfClass:NSButton.class] &&
         [[(NSButton*)view title] isEqual:@(Tr(Id::kSharingMore))]) {
       more = (NSButton*)view;
+    }
+    if ([view isKindOfClass:NSButton.class] &&
+        [[(NSButton*)view title] isEqual:@(Tr(Id::kPauseRemote))]) {
+      pause = (NSButton*)view;
     }
   }
   EXPECT_TRUE(more && stop.enabled && !stop.hidden);
@@ -87,10 +96,30 @@ void CheckBar(NSButton* stop, CGFloat limit) {
       }
     }
     EXPECT_EQ(labels, expanded ? 2 : 1);
+    EXPECT_TRUE(pause && pause.hidden != expanded);
+    if (expanded) {
+      EXPECT_TRUE([pause sendAction:pause.action to:pause.target]);
+      EXPECT_FALSE(manual.paused());
+    }
     if (step != 2) {
       EXPECT_TRUE([more sendAction:more.action to:more.target]);
     }
   }
+  manual.Toggle();
+  EXPECT_TRUE([more sendAction:more.action to:more.target]);
+  EXPECT_TRUE([pause.title isEqual:@(Tr(Id::kResumeRemote))]);
+  EXPECT_TRUE([more sendAction:more.action to:more.target]);
+  bool pausedHeading = false;
+  for (NSView* child in bar.subviews) {
+    if ([child isKindOfClass:NSTextField.class] && !child.hidden &&
+        [[(NSTextField*)child stringValue] isEqual:@(Tr(Id::kSharingPaused))]) {
+      pausedHeading = true;
+    }
+  }
+  EXPECT_TRUE(pausedHeading && stop.enabled && !stop.hidden);
+  manual.Bind({});
+  [more sendAction:more.action to:more.target];
+  [more sendAction:more.action to:more.target];
 }
 
 void CheckSettings(NSMenu* main, bool save) {
@@ -111,7 +140,8 @@ void CheckSettings(NSMenu* main, bool save) {
   EXPECT_TRUE([apply.keyEquivalent isEqual:@"\r"] && !apply.enabled);
   EXPECT_TRUE([cancel.keyEquivalent isEqual:@"\e"] && cancel.enabled);
   EXPECT_TRUE(dialog.initialFirstResponder == tab(0));
-  const NSInteger choice = before[prefs::kReminder] == 2 ? 0 : 2;
+  const NSInteger choice = before[prefs::kReminder] == prefs::kUnlimitedReminder
+                               ? 2 : prefs::kUnlimitedReminder;
   const bool playback = !before[prefs::kPlayback];
   bool edited = false;
   for (NSInteger page : {0, 1, 2, 3, 0}) {
@@ -162,6 +192,7 @@ void CheckSettings(NSMenu* main, bool save) {
       auto* audio = (NSSwitch*)field(3);
       if (!edited) {
         edited = true;
+        EXPECT_EQ(reminder.numberOfItems, 4);
         EXPECT_EQ(reminder.indexOfSelectedItem, before[prefs::kReminder]);
         EXPECT_EQ(audio.state == NSControlStateValueOn, !playback);
         [reminder selectItemAtIndex:choice];
@@ -173,7 +204,16 @@ void CheckSettings(NSMenu* main, bool save) {
       EXPECT_EQ(audio.state == NSControlStateValueOn, playback);
       EXPECT_TRUE([reminder.accessibilityHelp
           isEqual:@(Tr(choice == 2 ? Id::kPrefTimeout60
-                                   : Id::kPrefTimeout15))]);
+                                   : Id::kPrefUnlimitedNote))]);
+    }
+    if (page == 1) {
+      auto* codec = (NSPopUpButton*)field(0);
+      EXPECT_EQ(codec.numberOfItems, 4);
+      EXPECT_EQ(codec.indexOfSelectedItem, before[prefs::kCodec]);
+      [codec selectItemAtIndex:prefs::kPreferVP9];
+      EXPECT_TRUE([codec sendAction:codec.action to:codec.target]);
+      EXPECT_TRUE([codec.title isEqual:@(Tr(Id::kPrefVP9))]);
+      EXPECT_TRUE([codec.accessibilityHelp isEqual:@(Tr(Id::kPrefVP9Note))]);
     }
     EXPECT_EQ(!!apply.enabled, page != 3);
     EXPECT_TRUE(prefs::Read().values == before);
@@ -201,6 +241,7 @@ void CheckSettings(NSMenu* main, bool save) {
   EXPECT_TRUE(!dialog.isVisible);
   if (save) {
     before[prefs::kReminder] = choice;
+    before[prefs::kCodec] = prefs::kPreferVP9;
     before[prefs::kPlayback] = playback;
   }
   EXPECT_TRUE(prefs::Read().values == before);
@@ -257,6 +298,12 @@ TEST(MacSharingTest, PromptAndLiveBar) {
       [main removeItem:extra];
     }
     NSAlert* prompt = WRDSharingPrompt(nil, nullptr, nullptr);
+    auto* interval = (NSPopUpButton*)prompt.accessoryView;
+    ASSERT_EQ(interval.numberOfItems, 4);
+    EXPECT_EQ(interval.indexOfSelectedItem, prefs::Session()[prefs::kReminder]);
+    [interval selectItemAtIndex:prefs::kUnlimitedReminder];
+    EXPECT_TRUE([interval.title containsString:@(Tr(Id::kPrefUnlimited))]);
+    EXPECT_GE(NSWidth(interval.frame), ceil(interval.fittingSize.width));
     EXPECT_TRUE([prompt.buttons.firstObject.title isEqual:@"Cancel"]);
     EXPECT_TRUE(prompt.window.defaultButtonCell ==
                 prompt.buttons.firstObject.cell);

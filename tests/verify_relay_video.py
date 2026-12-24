@@ -202,6 +202,12 @@ def exercise(Gtk, args, state, mode, tag):
         codec = rows[-1].get("encoder_codec")
         if args.h264_only:
             assert codec == "H264"
+        elif args.prefer_codec == "vp9":
+            assert codec == "VP9"
+        if codec == "VP9" and (args.prefer_codec == "vp9" or args.expect_software):
+            assert rows[-1].get("encoder_backend") == "libvpx"
+            assert "VIDEO_DECODER codec=VP9 backend=libvpx" in viewer.status
+            evidence["vp9_decoded"] = True
         fallback = {}
         for field, prefix in (("vea", "VIDEO_VEA_FALLBACK"), ("encoder", "VIDEO_ENCODER_FALLBACK")):
             for line in host.status:
@@ -210,7 +216,7 @@ def exercise(Gtk, args, state, mode, tag):
                     fallback[field] = match[1]
         path = rows[-1].get("encoder_path")
         backend = rows[-1].get("encoder_backend")
-        if args.expect_software:
+        if args.expect_software and codec != "VP9":
             assert "encoder" in fallback and backend == {"AV1": "libaom", "H264": "OpenH264"}[codec]
         if args.expect_hardware:
             assert backend == "hardware" and path == args.expect_hardware
@@ -237,7 +243,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--turn-lib", type=Path)
     parser.add_argument("--transport", choices=("tcp", "udp", "tls"), default="tcp")
-    parser.add_argument("--prefer-codec", choices=("av1", "h264"))
+    parser.add_argument("--prefer-codec", choices=("av1", "h264", "vp9"))
     parser.add_argument("--receive-mbps", type=int, choices=(2, 5, 10, 20))
     parser.add_argument("--override-receive-mbps", type=int, choices=(2, 5, 10, 20),
                         help="Override the saved receive limit for this session only")
@@ -247,7 +253,7 @@ def main():
                         help="Require H.264 via the explicit Viewer switch")
     encoder = parser.add_mutually_exclusive_group()
     encoder.add_argument("--expect-software", action="store_true",
-                         help="Require a fallback reason and frames from the software encoder")
+                         help="Require software frames and a fallback reason for hardware-capable codecs")
     encoder.add_argument("--expect-hardware", choices=("vea", "native"),
                          help="Require frames from this hardware encoder path")
     parser.add_argument("--relay-ip", type=ipaddress.IPv4Address, required=True)
@@ -277,7 +283,7 @@ def main():
         args.modes = ["default", "on", "on", "default"]
     if args.av1_repeat_trial and (
             args.interrupt or args.transport != "tcp" or args.h264_only or args.expect_hardware
-            or args.prefer_codec == "h264" or args.bin.resolve() != args.peer_bin.resolve()
+            or args.prefer_codec in ("h264", "vp9") or args.bin.resolve() != args.peer_bin.resolve()
             or any(mode not in ("default", "off") for mode in args.modes)):
         parser.error("Use one isolated AV1 trial build with fixed policy and TURN/TCP")
     if args.interrupt and (args.modes != ["default"] or args.expect_software or args.expect_hardware):

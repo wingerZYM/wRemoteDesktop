@@ -16,6 +16,8 @@
 #include "remote_desktop/app/l10n/language.h"
 #include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/app/support/ui.h"
+#include "base/functional/bind.h"
+#include "remote_desktop/host/manual_control.h"
 #include "remote_desktop/host/win/sharing_bar.h"
 #include "remote_desktop/host/win/sharing_resources.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -131,6 +133,23 @@ void CheckSharingBar() {
   HWND bar = CreateDialogW(GetModuleHandleW(nullptr),
                            MAKEINTRESOURCEW(IDD_DISCONNECT), nullptr, nullptr);
   ASSERT_TRUE(bar);
+  auto& manual = ManualControl::Get();
+  manual.Bind(base::BindRepeating([](bool) {}));
+  ASSERT_TRUE(LayoutSharingBar(bar, true, 1200, 96));
+  HWND pause = GetDlgItem(bar, IDC_WRD_SHARING_PAUSE);
+  ASSERT_TRUE(pause);
+  EXPECT_FALSE(HandlePauseCommand(bar, true, IDC_WRD_SHARING_PAUSE,
+                                  reinterpret_cast<LPARAM>(pause)));
+  EXPECT_FALSE(manual.paused());
+  manual.Toggle();
+  ASSERT_TRUE(LayoutSharingBar(bar, false, 1200, 96));
+  wchar_t paused_label[128]{};
+  GetDlgItemTextW(bar, IDC_WRD_SHARING_HEADING, paused_label, std::size(paused_label));
+  EXPECT_STREQ(paused_label, l10n::Wide(l10n::Id::kSharingPaused));
+  ASSERT_TRUE(LayoutSharingBar(bar, true, 1200, 96));
+  GetWindowTextW(pause, paused_label, std::size(paused_label));
+  EXPECT_STREQ(paused_label, l10n::Wide(l10n::Id::kResumeRemote));
+  manual.Bind({});
   for (int dpi : {96, 144, 192}) {
     base::win::ScopedGDIObject<HFONT> font(CreateFontW(
         -MulDiv(9, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -163,7 +182,8 @@ void CheckSharingBar() {
              item = GetWindow(item, GW_HWNDNEXT)) {
           const int id = GetDlgCtrlID(item);
           const bool visible = GetWindowLongW(item, GWL_STYLE) & WS_VISIBLE;
-          EXPECT_EQ(visible, expanded || id != IDC_DISCONNECT_SHARINGWITH);
+          EXPECT_EQ(visible, expanded || (id != IDC_DISCONNECT_SHARINGWITH &&
+                                  id != IDC_WRD_SHARING_PAUSE));
           if (!visible) {
             continue;
           }
@@ -243,15 +263,27 @@ void CheckDialog(l10n::Language language, bool save) {
         Key(VK_SPACE);
         EXPECT_EQ(Button_GetCheck(field), original);
       }
+      if (page == 1 && i == 0) {
+        EXPECT_EQ(ComboBox_GetCount(field), 4);
+        Key(VK_END);
+        EXPECT_EQ(ComboBox_GetCurSel(field), prefs::kPreferVP9);
+        wchar_t hint[256]{};
+        EXPECT_TRUE(GetDlgItemTextW(window, 3070, hint, std::size(hint)));
+        EXPECT_STREQ(hint, l10n::Wide(l10n::Id::kPrefVP9Note));
+        CheckLayout(window, 144);
+      }
       if (page == 0 && i == 1) {
-        Key(before[prefs::kReminder] == 2 ? VK_HOME : VK_END);
+        EXPECT_EQ(ComboBox_GetCount(field), 4);
+        Key(VK_END);
+        if (before[prefs::kReminder] == prefs::kUnlimitedReminder)
+          Key(VK_UP);
         EXPECT_TRUE(IsWindowEnabled(item(IDOK)));
         wchar_t hint[256]{};
         EXPECT_TRUE(GetDlgItemTextW(window, 3071, hint, std::size(hint)));
-        EXPECT_TRUE(
-            lstrcmpW(hint, l10n::Wide(before[prefs::kReminder] == 2
-                                          ? l10n::Id::kPrefTimeout15
-                                          : l10n::Id::kPrefTimeout60)) == 0);
+        const auto note = before[prefs::kReminder] == prefs::kUnlimitedReminder
+                              ? l10n::Id::kPrefTimeout60
+                              : l10n::Id::kPrefUnlimitedNote;
+        EXPECT_STREQ(hint, l10n::Wide(note));
         CheckLayout(window, 144);
       }
       Key(VK_TAB);
@@ -268,7 +300,8 @@ void CheckDialog(l10n::Language language, bool save) {
     Key(VK_RIGHT);
   }
   EXPECT_EQ(GetFocus(), item(kPage));
-  const int reminder = before[prefs::kReminder] == 2 ? 0 : 2;
+  const int reminder = before[prefs::kReminder] == prefs::kUnlimitedReminder
+                           ? 2 : prefs::kUnlimitedReminder;
   EXPECT_EQ(ComboBox_GetCurSel(item(kField + 1)), reminder);
   Key(VK_TAB, true);
   EXPECT_EQ(GetFocus(), item(IDOK));
@@ -277,6 +310,7 @@ void CheckDialog(l10n::Language language, bool save) {
   auto expected = before;
   if (save) {
     expected[prefs::kReminder] = reminder;
+    expected[prefs::kCodec] = prefs::kPreferVP9;
   }
   EXPECT_TRUE(prefs::Read().values == expected);
 }

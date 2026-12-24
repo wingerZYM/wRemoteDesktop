@@ -43,6 +43,7 @@ TEST(GtkSharingTest, ConsentAndLiveBar) {
       g_setenv("XDG_CONFIG_HOME", profile.GetPath().value().c_str(), TRUE));
   gtk_init(nullptr, nullptr);
   using namespace remote_desktop::l10n;
+  using remote_desktop::prefs::kUnlimitedReminder;
   EXPECT_TRUE(base::CreateDirectory(profile.GetPath().AppendASCII("wRD")));
   EXPECT_TRUE(base::WriteFile(
       profile.GetPath().AppendASCII("wRD").AppendASCII("language"),
@@ -105,20 +106,25 @@ TEST(GtkSharingTest, ConsentAndLiveBar) {
     EXPECT_EQ(gtk_combo_box_get_active(field(Id::kPrefReminder)), 1);
     gtk_combo_box_set_active(field(Id::kLanguage), 1);
     gtk_combo_box_set_active(field(Id::kPrefReminder), 2);
+    EXPECT_EQ(gtk_combo_box_get_active(field(Id::kPrefReminder)), 2);
+    gtk_combo_box_set_active(field(Id::kPrefReminder), kUnlimitedReminder);
     page(1);
     gtk_combo_box_set_active(field(Id::kPrefCodec), 2);
+    EXPECT_EQ(gtk_combo_box_get_active(field(Id::kPrefCodec)), 2);
+    gtk_combo_box_set_active(field(Id::kPrefCodec),
+                             remote_desktop::prefs::kPreferVP9);
     page(2);
     gtk_combo_box_set_active(field(Id::kPrefClipboard), 3);
     page(3);
     page(0);
-    EXPECT_EQ(gtk_combo_box_get_active(field(Id::kPrefReminder)), 2);
+    EXPECT_EQ(gtk_combo_box_get_active(field(Id::kPrefReminder)), kUnlimitedReminder);
     gtk_dialog_response(window,
                         save ? GTK_RESPONSE_ACCEPT : GTK_RESPONSE_CANCEL);
     EXPECT_TRUE(!dialog());
     using namespace remote_desktop::prefs;
     const auto stored = Read().values;
-    EXPECT_EQ(stored[kCodec], save ? 2 : 0);
-    EXPECT_EQ(stored[kReminder], save ? 2 : 1);
+    EXPECT_EQ(stored[kCodec], save ? kPreferVP9 : kCodecAuto);
+    EXPECT_EQ(stored[kReminder], save ? kUnlimitedReminder : 1);
     EXPECT_EQ(stored[kClipboard], save ? 3 : 0);
   }
   const auto timeout = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
@@ -131,6 +137,13 @@ TEST(GtkSharingTest, ConsentAndLiveBar) {
   EXPECT_TRUE(SetLanguage(Language::kEnglish));
   gtk_widget_destroy(launcher);
   auto* prompt = remote_desktop::CreateSharingPrompt(true);
+  auto* interval = GTK_COMBO_BOX(g_object_get_data(G_OBJECT(prompt), "wrd-reminder"));
+  ASSERT_TRUE(interval);
+  EXPECT_EQ(gtk_combo_box_get_active(interval), kUnlimitedReminder);
+  gtk_combo_box_set_active(interval, 1);
+  EXPECT_EQ(gtk_combo_box_get_active(interval), 1);
+  EXPECT_EQ(remote_desktop::prefs::Read().values[remote_desktop::prefs::kReminder],
+            kUnlimitedReminder);
   auto* cancel = gtk_dialog_get_widget_for_response(GTK_DIALOG(prompt),
                                                     GTK_RESPONSE_REJECT);
   EXPECT_EQ(gtk_window_get_default_widget(GTK_WINDOW(prompt)), cancel);

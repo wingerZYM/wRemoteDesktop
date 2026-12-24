@@ -130,14 +130,15 @@ std::vector<Row> Editor::Rows() const {
     case 0:
       add(kLanguage, Id::kLanguage, {Tr(Id::kSystem), "简体中文", "English"});
       add(kReminder, Id::kPrefReminder,
-          {Tr(Id::kPrefMinutes15), Tr(Id::kPrefMinutes30),
-           Tr(Id::kPrefMinutes60)});
+          {Tr(Id::kPrefEvery15), Tr(Id::kPrefEvery30), Tr(Id::kPrefEvery60),
+           Tr(Id::kPrefUnlimited)});
       add(kChat, Id::kPrefChat, {Tr(Id::kPrefUnread), Tr(Id::kPrefOpen)});
       add(kPlayback, Id::kPrefAudio, toggle);
       break;
     case 1:
       add(kCodec, Id::kPrefCodec,
-          {Tr(Id::kQualityAuto), Tr(Id::kPrefH264), Tr(Id::kPrefAV1)});
+          {Tr(Id::kQualityAuto), Tr(Id::kPrefH264), Tr(Id::kPrefAV1),
+           Tr(Id::kPrefVP9)});
       add(kReceiveLimit, Id::kPrefLimit,
           {Tr(Id::kQualityAuto), "2 Mbit/s", "5 Mbit/s", "10 Mbit/s",
            "20 Mbit/s"});
@@ -201,8 +202,10 @@ std::string Editor::Hint() const {
   if (page == 2) {
     return Tr(Id::kPrefPrivacyHint);
   }
-  return std::string(Tr(draft_[kReminder] == 2 ? Id::kPrefReminderLong
-                                               : Id::kPrefReminderNote)) +
-         "\n" + Tr(Id::kPrefHint);
+  const Id note = draft_[kReminder] == kUnlimitedReminder
+                      ? Id::kPrefUnlimitedNote
+                      : draft_[kReminder] == 2 ? Id::kPrefReminderLong
+                                               : Id::kPrefReminderNote;
+  return std::string(Tr(note)) + "\n" + Tr(Id::kPrefHint);
 }
 }  // namespace remote_desktop::prefs

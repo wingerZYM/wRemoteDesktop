@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,9 @@ import time
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
+import build_cache
+
 RELEASE = "release_acceptance_test"
 FILES = ("success", "empty", "reject", "cancel-send", "cancel-receive", "disconnect", "collision")
 CHAT = ("chat", "chat-legacy")
@@ -133,6 +137,15 @@ def summarize(reports):
 
 
 def run(args):
+    with ExitStack() as locks:
+        for root in build_cache.cache_users(args.bin, args.peer_bin):
+            require(not build_cache.overlaps(root, args.output.resolve()),
+                    "store reports outside build caches")
+            locks.enter_context(build_cache.lock(root))
+        return run_locked(args)
+
+
+def run_locked(args):
     inventory = json.loads((HERE / "gtest_suites.json").read_text())
     platform = {"linux": "linux", "darwin": "mac", "win32": "win"}[sys.platform]
     require(args.jobs >= 1 and args.timeout > 0, "invalid jobs or timeout")
@@ -140,6 +153,8 @@ def run(args):
     require("ui" not in suites or platform == "linux", "ui needs isolated Linux Xvfb")
     require("release" in suites or not any((args.inputs, args.ledger, args.candidate,
             args.rollback, args.closeout, args.review, args.approvals)), "select --suite release")
+    require(bool(args.receipt) == ("playback" in suites) and not {"playback", "release"} <= suites,
+            "use --receipt with --suite playback separately from release")
     require("peers" in suites or not args.peer_bin, "--peer-bin needs --suite peers")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
@@ -149,7 +164,7 @@ def run(args):
         targets.extend(inventory["common"] + inventory[platform])
     if "ui" in suites:
         targets.extend(inventory["linux_ui"])
-    if "release" in suites and RELEASE not in targets:
+    if suites & {"release", "playback"} and RELEASE not in targets:
         targets.append(RELEASE)
     require(len(set(targets)) == len(targets), "duplicate test target")
     payload = expected = evidence = None
@@ -160,11 +175,17 @@ def run(args):
         expected = {"ReleaseSlot." + k for k in evidence["slots"]}
         expected.add("ReleaseInterop.EightDirectionsInOneGroup")
         expected |= {"ReleaseNetwork." + k for k in evidence.get("network", [])}
+    elif "playback" in suites:
+        import playback_evidence
+        data, evidence = playback_evidence.load(args.receipt)
+        payload = data.encode()
+        expected = {"ReleaseNetwork." + k for k in evidence["network"]}
 
     def launch(name):
         exe = (args.bin / (name + suffix)).resolve()
         if name == RELEASE and payload:
-            return invoke(exe, name, ["--evidence"], args, data=payload, expected=expected)
+            flag = "--network" if "playback" in suites else "--evidence"
+            return invoke(exe, name, [flag], args, data=payload, expected=expected)
         return invoke(exe, name, [], args, ui=name in inventory["linux_ui"])
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -181,7 +202,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", action="append", choices=("quick", "ui", "peers", "release"))
+    parser.add_argument("--suite", action="append", choices=("quick", "ui", "peers", "release", "playback"))
+    parser.add_argument("--receipt", nargs=2, action="append", metavar=("FILE", "SHA256"))
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New directory only")
     parser.add_argument("--peer-bin", type=Path)
@@ -196,7 +218,7 @@ def main():
     started = time.monotonic()
     try:
         summary = run(args)
-    except (ValueError, KeyError, TypeError, AssertionError, OSError, RuntimeError) as exc:
+    except (ValueError, KeyError, IndexError, TypeError, AssertionError, OSError, RuntimeError) as exc:
         print(f"GTest preflight failed: {exc}", file=sys.stderr)
         return 1
     summary["elapsed_ms"] = round((time.monotonic() - started) * 1000)

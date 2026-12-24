@@ -138,6 +138,20 @@ void CheckConversationFormatting() {
     EXPECT_TRUE(widget);
     return widget;
   };
+  auto check_centered = [&](GtkWidget* card, bool pair) {
+    gtk_container_check_resize(GTK_CONTAINER(window));
+    auto* actions = child(card, 2);
+    auto* first = child(actions, pair ? 0 : 1);
+    auto* last = child(actions, 1);
+    ASSERT_TRUE(gtk_widget_get_mapped(first) && gtk_widget_get_mapped(last));
+    int left = 0;
+    int right = 0;
+    ASSERT_TRUE(gtk_widget_translate_coordinates(first, card, 0, 0, &left, nullptr));
+    ASSERT_TRUE(gtk_widget_translate_coordinates(
+        last, card, gtk_widget_get_allocated_width(last), 0, &right, nullptr));
+    EXPECT_GT(right, left);
+    EXPECT_NEAR(left, gtk_widget_get_allocated_width(card) - right, 1);
+  };
   auto* history = child(child(child(content, 0), 0), 0);
   auto bubble = [&](int index) { return child(child(history, index), 1); };
   auto label = [](GtkWidget* w) {
@@ -151,6 +165,7 @@ void CheckConversationFormatting() {
   auto* outgoing_caption = child(child(history, 1), 2);
   const auto time = label(outgoing_caption).substr(0, 5);
   EXPECT_TRUE(time.size() == 5 && time[2] == ':');
+  check_centered(bubble(2), true);
   gtk_widget_hide(window);
   conversation.Delivered(1);
   panel.Refresh(false);
@@ -167,36 +182,60 @@ void CheckConversationFormatting() {
   EXPECT_TRUE(gtk_widget_get_halign(card) == GTK_ALIGN_START);
   EXPECT_TRUE(gtk_widget_get_visible(child(actions, 0)));
   gtk_button_clicked(GTK_BUTTON(child(actions, 0)));
-  conversation.FileStatus(id,
-                          {remote_desktop::l10n::Id::kByteCount, "50%  6 / 12"},
-                          Conversation::FilePhase::kTransferring, 50);
+  conversation.FileProgress(id, 6, 12, 1024);
   conversation.Incoming(2, "稍等");
   panel.Refresh(false);
   EXPECT_TRUE(gtk_widget_get_mapped(window));
   EXPECT_TRUE(gtk_widget_get_visible(progress));
   EXPECT_EQ(gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(progress)), 0.5);
+  check_centered(card, false);
   EXPECT_TRUE(bubble(2) == card && !gtk_widget_get_visible(child(actions, 0)));
-  EXPECT_TRUE(file_text(card) == "资料.txt\n12 字节\n50%  6 / 12 字节");
+  EXPECT_TRUE(file_text(card) == "资料.txt\n传输中 50% · 1.0 KiB/s\n6 B / 12 B");
   EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kEnglish));
   panel.Refresh(false);
   EXPECT_TRUE(bubble(2) == card &&
-              file_text(card) == "资料.txt\n12 bytes\n50%  6 / 12 bytes");
+              file_text(card) == "资料.txt\nTransferring 50% · 1.0 KiB/s\n6 B / 12 B");
+  check_centered(card, false);
   EXPECT_TRUE(label(outgoing_caption) == time + " · Delivered");
   EXPECT_TRUE(!gtk_widget_get_can_focus(child(bubble(0), 0)));
   EXPECT_TRUE(gtk_label_get_selectable(GTK_LABEL(child(bubble(0), 0))));
   EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kChinese));
-  conversation.FileStatus(id, remote_desktop::l10n::Id::kSaved,
-                          Conversation::FilePhase::kSaved);
+  conversation.FileStatus(id, remote_desktop::l10n::Id::kSavingFile,
+                          Conversation::FilePhase::kSaving);
   panel.Refresh(false);
   EXPECT_TRUE(!gtk_widget_get_visible(progress));
   EXPECT_TRUE(bubble(2) == card && !gtk_widget_get_visible(actions));
-  EXPECT_TRUE(file_text(card) == "资料.txt\n12 字节\n已保存");
+  EXPECT_EQ(file_text(card), "资料.txt\n12 字节\n正在保存…");
+  base::ScopedTempDir saved;
+  ASSERT_TRUE(saved.CreateUniqueTempDir());
+  auto path = saved.GetPath().AppendASCII("renamed.txt");
+  ASSERT_TRUE(base::WriteFile(path, "test"));
+  conversation.FileStatus(id, remote_desktop::l10n::Id::kSaved,
+                          Conversation::FilePhase::kSaved, 0, path);
+  panel.Refresh(false);
+  EXPECT_TRUE(!gtk_widget_get_visible(progress));
+  EXPECT_TRUE(bubble(2) == card && gtk_widget_get_visible(actions));
+  EXPECT_EQ(file_text(card), "renamed.txt\n12 字节\n已保存");
+  auto* reveal = GTK_BUTTON(child(actions, 0));
+  EXPECT_EQ(std::string(gtk_button_get_label(reveal)), "在文件夹中显示");
+  ASSERT_TRUE(base::DeleteFile(path));
+  gtk_button_clicked(reveal);
+  panel.Refresh(false);
+  EXPECT_TRUE(gtk_widget_get_visible(actions));
+  conversation.RevealFile(id, [](const base::FilePath&) {
+    ADD_FAILURE();
+    return false;
+  });
+  panel.Refresh(false);
+  EXPECT_FALSE(gtk_widget_get_visible(actions));
+  EXPECT_NE(file_text(card).find("移动或删除"), std::string::npos);
   const auto send_id = conversation.StartFile(true, {}, 0, {}, action);
   conversation.FileName(send_id, "回传.txt", 0);
   panel.Refresh(false);
   EXPECT_TRUE(gtk_widget_get_halign(bubble(4)) == GTK_ALIGN_END);
+  check_centered(bubble(4), false);
   conversation.FileAction(id, false);
   Conversation::View snapshot;
   EXPECT_TRUE(conversation.Read(0, &snapshot) && snapshot.file_id == send_id &&

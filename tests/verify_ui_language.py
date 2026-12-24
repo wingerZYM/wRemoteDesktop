@@ -63,7 +63,11 @@ def check_keyboard(dialog, minutes, save):
         if index == 0:
             keys.key("Tab")
             keys.key("Tab")
-            keys.key("End" if minutes == 60 else "Home")
+            keys.key("Home")
+            if minutes == 60:
+                # End selects unlimited sharing.
+                keys.key("Down")
+                keys.key("Down")
             wait(lambda: state(apply, Atspi.StateType.SENSITIVE), "No draft")
             keys.key("Shift_L", "Tab")
             keys.key("Shift_L", "Tab")

@@ -7,12 +7,23 @@ namespace remote_desktop {
 
 using l10n::Id;
 
+ViewerLauncher::ViewerLauncher() = default;
+
+void ViewerLauncher::ResetForHosting() {
+  if (input_enabled()) {
+    receipt_ = {};
+    InputChanged("");
+  }
+}
+
 void ViewerLauncher::InputChanged(std::string_view input) {
   if (!input_enabled()) {
     return;
   }
   valid_input_ = IsSupportCode(NormalizeSupportCode(input)) ||
                  Invitation::Parse(input).has_value();
+  if (receipt_.unconfirmed())
+    return;
   message_ = valid_input_ ? Id::kReadyToConnect
                           : (input.empty() ? Id::kEnterHostCode
                                            : Id::kInvalidTwelveDigits);
@@ -22,6 +33,7 @@ std::optional<ViewerLauncher::Attempt> ViewerLauncher::Start() {
   if (!input_enabled() || !valid_input_) {
     return std::nullopt;
   }
+  receipt_ = {};
   state_ = State::kRunning;
   diagnostics::Begin(false);
   progress_ = {};
@@ -40,6 +52,7 @@ void ViewerLauncher::LaunchFailed(Attempt attempt, Id reason) {
 
 bool ViewerLauncher::OnLine(Attempt attempt, std::string_view line) {
   if (state_ != State::kIdle && attempt == attempt_) {
+    receipt_.Observe(line);
     if (diagnostics::Import(line)) {
       return false;
     }
@@ -78,7 +91,9 @@ void ViewerLauncher::Finished(Attempt attempt, bool success) {
     return;
   }
   diagnostics::End(success);
-  if (user_stopping() && !progress_.failed()) {
+  if (receipt_.unconfirmed()) {
+    message_ = Id::kSaveUnconfirmed;
+  } else if (user_stopping() && !progress_.failed()) {
     message_ = progress_.connected() ? Id::kDisconnected : Id::kCanceled;
   } else {
     message_ = progress_.FinishMessage(success && !stopping());

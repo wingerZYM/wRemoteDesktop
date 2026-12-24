@@ -14,7 +14,10 @@ if (is_win || is_linux || is_mac) {
       "decoder_formats.h",
     ]
     public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
-    deps = [ "//remote_desktop/app/settings" ]
+    deps = [
+      "//remote_desktop/app/settings",
+      "//remote_desktop/shared:runtime",
+    ]
   }
 
   source_set("display_selection") {

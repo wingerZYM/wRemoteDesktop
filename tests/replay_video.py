@@ -20,7 +20,7 @@ ENUMS = {
     "ice_resolved_remote": {"host", "srflx", "relay"},
     "transport": {"tcp", "tls", "udp"},
     "encoder_codec": {"AV1", "H264", "VP8", "VP9"},
-    "encoder_backend": {"hardware", "software", "libaom", "OpenH264"},
+    "encoder_backend": {"hardware", "software", "libaom", "OpenH264", "libvpx"},
     "encoder_path": {"vea", "native"},
 }
 EPOCH = ("route_epoch", "encoder_epoch", "streams")

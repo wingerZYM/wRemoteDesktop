@@ -17,6 +17,13 @@ HOST_KEYS = (*replay_video.BASE, "route", "transport", "limit_bps", "limit_ok",
 
 def extract(event, payload, common):
     role = common["role"]
+    if event == "FIRST_FRAME" and role == "viewer" and payload in ("", "null"):
+        return {}
+    if event == "ICE_RESOLVED":
+        fields = unique([part.split("=", 1) for part in payload.split()])
+        require(re.fullmatch(r"[1-9][0-9]*", fields["generation"]) and
+                fields["remote"] in ("host", "srflx", "relay"), "invalid resolution")
+        return dict(generation=int(fields["generation"]), remote=fields["remote"])
     if event in ("ICE_SELECTED", "VIDEO_LIMIT", "VIDEO_SENDER_LIMIT"):
         data = unique([part.split("=", 1) for part in payload.split()])
     elif (event, role) in (("VIDEO_SAMPLE", "host"), ("DIAG", "viewer")):
@@ -58,7 +65,8 @@ def read_endpoint(path, role):
         previous = -1
         for number, line in enumerate(stream, 2):
             try:
-                stamp, event, payload = line.strip().split(maxsplit=2)
+                stamp, event, *fields = line.strip().split(maxsplit=2)
+                payload = fields[0] if fields else ""
                 require(re.fullmatch(r"[0-9]{1,18}", stamp), "invalid timestamp")
                 stamp = int(stamp)
                 require(stamp >= previous, "time moved backwards")
@@ -72,12 +80,18 @@ def read_endpoint(path, role):
                 yield dict(common, at_ms=at, event=event, **fields)
 
 
-def normalize(host, viewer, limit_kbps=12000, receive_mbps=None):
+def endpoints(host, viewer):
     rows = [*read_endpoint(host, "host"), *read_endpoint(viewer, "viewer")]
     require(rows and len({(r["source"], r["run"], r["session"]) for r in rows}) == 1,
             "missing or unrelated endpoint logs")
     require(all(r.get("interop") == rows[0].get("interop") for r in rows),
             "inconsistent endpoint interop evidence")
+    return rows
+
+
+def normalize(host, viewer, limit_kbps=12000, receive_mbps=None):
+    rows = endpoints(host, viewer)
+    require(not any(r["event"] == "FIRST_FRAME" for r in rows), "use --playback with FIRST_FRAME")
     rows.sort(key=lambda r: r["at_ms"])
     origin = rows[0]["at_ms"]
     selected, first_limit = set(), None
@@ -105,10 +119,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("host", "viewer", "output"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument("--playback", action="store_true", help="write --network GTest input")
     parser.add_argument("--limit-kbps", type=int, default=12000)
     parser.add_argument("--receive-mbps", type=int, choices=(2, 5, 10, 20))
     args = parser.parse_args()
     try:
+        if args.playback:
+            from playback_evidence import timeline
+            rows = endpoints(args.host, args.viewer)
+            origin = min(r["at_ms"] for r in rows)
+            for row in rows:
+                row["at_ms"] -= origin
+            case = timeline(rows, args.limit_kbps, args.receive_mbps)
+            with args.output.open("x", encoding="utf-8") as stream:
+                print(1, file=stream)
+                print("playback_call", json.dumps(case, allow_nan=False), file=stream)
+            return
         events, result = normalize(args.host, args.viewer, args.limit_kbps, args.receive_mbps)
         with args.output.open("x", encoding="utf-8") as stream:
             for row in events:

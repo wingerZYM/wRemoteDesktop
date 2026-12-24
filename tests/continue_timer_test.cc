@@ -18,7 +18,11 @@
 #include "base/test/test_timeouts.h"
 #include "remote_desktop/app/session_icu.h"
 #include "remote_desktop/app/settings/preferences.h"
+#include "remote_desktop/host/manual_control.h"
 #include "remote_desktop/host/session_files.h"
+#include "remoting/protocol/input_event_tracker.h"
+#include "remoting/protocol/input_filter.h"
+#include "remoting/proto/event.pb.h"
 #include "remote_desktop/shared/upload.pb.h"
 #include "remoting/base/compound_buffer.h"
 #include "remoting/proto/control.pb.h"
@@ -56,8 +60,11 @@ class Session final : public ClientSessionControl {
   void SetDisableInputs(bool value) override {
     ASSERT_TRUE(!disconnected && paused != value);
     paused = value;
+    if (renewal_filter)
+      renewal_filter->set_enabled(!paused);
   }
   std::string name_;
+  raw_ptr<protocol::InputFilter> renewal_filter = nullptr;
   bool paused = false;
   bool disconnected = false;
   std::unique_ptr<remote_desktop::HostSessionFiles> files;
@@ -395,6 +402,41 @@ TEST_P(ContinueSharing, StopFromPromptCancelsTimeout) {
   Advance(base::Minutes(5));
 }
 
+TEST(SharingReminder, UnlimitedDoesNotArmTimersOrChangeTheNextApproval) {
+  base::test::TaskEnvironment tasks{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  ASSERT_TRUE(rd::prefs::ApproveSharing(rd::prefs::kUnlimitedReminder));
+  EXPECT_EQ(rd::prefs::ApprovedMinutes(), 0);
+  EXPECT_FALSE(rd::prefs::CanWrite());
+  {
+    Session session;
+    Prompt prompt;
+    prompt.Start(session.weak.GetWeakPtr());
+    tasks.FastForwardBy(base::Days(7));
+    EXPECT_FALSE(prompt.visible || session.paused || session.disconnected);
+
+    bool gated = false;
+    rd::HostInputPause inputs(base::BindRepeating(
+        [](bool* gate, bool value) { *gate = value; }, &gated));
+    inputs.Manual(true);
+    tasks.FastForwardBy(base::Hours(24));
+    EXPECT_TRUE(gated);
+    EXPECT_FALSE(prompt.visible || session.paused || session.disconnected);
+    inputs.Manual(false);
+    EXPECT_FALSE(gated);
+    session.weak.InvalidateWeakPtrs();
+  }
+
+  ASSERT_TRUE(rd::prefs::ApproveSharing(1));
+  Session next;
+  Prompt timed;
+  timed.Start(next.weak.GetWeakPtr());
+  tasks.FastForwardBy(base::Minutes(30));
+  EXPECT_TRUE(timed.visible && next.paused);
+  tasks.FastForwardBy(base::Minutes(5));
+  EXPECT_TRUE(next.disconnected);
+}
+
 TEST_P(ContinueSharing, EndedSessionCannotShowPrompt) {
   Session session;
   Prompt prompt;
@@ -425,6 +467,89 @@ INSTANTIATE_TEST_SUITE_P(Reminder,
                                       rd::prefs::ReminderMinutes(info.param));
                          });
 
+class InputSink final : public protocol::InputStub {
+ public:
+  void InjectKeyEvent(const protocol::KeyEvent& event) override {
+    keys += event.pressed() ? "D" : "U";
+  }
+  void InjectMouseEvent(const protocol::MouseEvent& event) override {
+    buttons += event.button_down() ? "D" : "U";
+  }
+  void InjectTextEvent(const protocol::TextEvent&) override { ++texts; }
+  void InjectTouchEvent(const protocol::TouchEvent&) override {}
+  std::string keys, buttons;
+  int texts = 0;
+};
+
+TEST_P(ContinueSharing, LocalPauseWithoutOptionalChannels) {
+  for (int last = 0; last < 4; ++last) {
+    SCOPED_TRACE(last);
+    InputSink sink;
+    protocol::InputEventTracker tracker(&sink);
+    protocol::InputFilter controls(&tracker);
+    protocol::InputFilter renewal(&controls);
+    Session session;
+    session.renewal_filter = &renewal;
+    Prompt prompt;
+    prompt.Start(session.weak.GetWeakPtr());
+    rd::HostInputPause::Install(&session, base::BindRepeating(
+        &rd::HostInputPause::Gate, std::ref(tracker), std::ref(controls)));
+    auto inputs = rd::HostInputPause::Current();
+    auto& indicator = rd::ManualControl::Get();
+    EXPECT_FALSE(indicator.paused());
+    protocol::KeyEvent key;
+    key.set_usb_keycode(0x070004);
+    key.set_pressed(true);
+    protocol::MouseEvent mouse;
+    mouse.set_button(protocol::MouseEvent::BUTTON_LEFT);
+    mouse.set_button_down(true);
+    mouse.set_x(42);
+    mouse.set_y(35);
+    auto send = [&] {
+      renewal.InjectKeyEvent(key);
+      renewal.InjectMouseEvent(mouse);
+      renewal.InjectTextEvent(protocol::TextEvent());
+    };
+    send();
+    indicator.Toggle();
+    tasks_.RunUntilIdle();
+    EXPECT_EQ(sink.keys, "DU");
+    EXPECT_EQ(sink.buttons, "DU");
+    inputs->Editing(true);
+    inputs->File(true);
+    Advance(interval() + base::Seconds(2));
+    EXPECT_TRUE(session.paused && indicator.paused());
+    for (int i = 1; i <= 4; ++i) {
+      send();
+      switch ((last + i) % 4) {
+        case 0: indicator.Toggle(); break;
+        case 1: inputs->Editing(false); break;
+        case 2: inputs->File(false); break;
+        case 3: prompt.ContinueSession(); break;
+      }
+      tasks_.RunUntilIdle();
+      EXPECT_EQ(sink.keys, "DU");
+      EXPECT_EQ(sink.buttons, "DU");
+      EXPECT_EQ(sink.texts, 1);
+      EXPECT_EQ(controls.enabled() && renewal.enabled(), i == 4);
+    }
+    send();
+    EXPECT_EQ(sink.keys, "DUD");
+    EXPECT_EQ(sink.buttons, "DUD");
+    EXPECT_EQ(sink.texts, 2);
+    indicator.Toggle();
+    Advance(interval() + base::Minutes(5));
+    EXPECT_TRUE(session.disconnected);
+    indicator.Toggle();
+    rd::HostInputPause::Uninstall(&session);
+    tasks_.RunUntilIdle();
+    EXPECT_FALSE(indicator.paused());
+    EXPECT_FALSE(controls.enabled());
+    EXPECT_EQ(sink.keys, "DUDU");
+    EXPECT_EQ(sink.buttons, "DUDU");
+  }
+}
+
 TEST(HostInputPauseTest, EditingAndFileMustBothFinish) {
   testing::StrictMock<testing::MockFunction<void(bool)>> apply;
   rd::HostInputPause pause(
@@ -433,7 +558,7 @@ TEST(HostInputPauseTest, EditingAndFileMustBothFinish) {
                           base::Unretained(&apply)));
   for (bool first : {true, false}) {
     testing::InSequence order;
-    EXPECT_CALL(apply, Call(true)).Times(3);
+    EXPECT_CALL(apply, Call(true));
     EXPECT_CALL(apply, Call(false));
     pause.File(true);
     pause.Editing(true);

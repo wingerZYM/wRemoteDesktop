@@ -12,6 +12,28 @@
 | `win-x64` | 匹配该标签的 Windows 工具链和 SDK。Chromium 138 工具链的 Windows SDK 版本为 10.0.26100.0。ZIP 包内的 `wRemoteDesktop.exe` 同时提供获取协助和帮助他人两个入口。 |
 | `mac-arm64`、`mac-x64` | 原生构建使用 Xcode。Linux 交叉构建需自行准备 macOS 15.4 SDK、匹配的 Darwin 链接工具和 Clang 运行库，以及 PATH 中的 `rcodesign`。每种架构各生成一个 tar.gz，内含 `wRemoteDesktop.app` 和 `LICENSE`。 |
 
+## 复用构建目录
+
+每个 Chromium `src` 独立维护以下目录。每个平台只在第一次使用时创建，修改版本或切换候选不新增构建根。三个用途都用 Release 参数。
+
+| 用途 | GN 和 Ninja 输出 | 归档或报告 |
+| --- | --- | --- |
+| `--profile dev`（默认） | `out/wrd-dev/<平台>` | 开发包默认写入 `remote_desktop/out/dist` |
+| `--profile test` | `out/wrd-test/<平台>` | 默认编译 `wrd_unittests`，用可重复的 `--test-target` 指定目标。报告另存，测试不打包 |
+| `--profile release` | `out/wrd-release/<平台>` | RC 和正式构建共用缓存。用 `--dist-dir` 指定本批归档目录，拒绝覆盖同名包 |
+
+```sh
+python3 remote_desktop/tools/build.py --profile release --platform linux-x64 --dist-dir "$BATCH/packages"
+python3 remote_desktop/tools/build.py --profile test --platform linux-x64 --test-target release_acceptance_test
+python3 remote_desktop/tools/build.py --profile test --clean --platform linux-x64
+# 核对预览后按需执行
+# python3 remote_desktop/tools/build.py --profile test --clean --platform linux-x64 --apply
+```
+
+`BATCH` 是缓存之外的独立批次目录。记录本批源码、编译参数和包摘要后再复用输出。已有校验和清单或构建信息的目录视为已归档。SDK、工具链或 Chromium 主版本变化时先审查缓存，必要时只清对应平台。显式 `--build-root` 可用于独立输出，自定义目录不纳入清理。
+
+`--clean` 默认预览所选用途，省略平台时包含该用途下全部平台。核对路径后才加 `--apply`。只识别本脚本创建且归属匹配的平台目录。脚本构建、GTest 运行器与清理共用用途锁。直接运行 GN、Ninja 或程序时，先结束这些进程再清理。归档、回退包、测试记录和 SDK 始终另存。不要把自建文件放入缓存，清理会删除整个选定平台目录。
+
 ## 构建客户端
 
 | 构建系统 | 命令 |
@@ -25,12 +47,12 @@
 ```sh
 python3 remote_desktop/tools/build.py --src-root . \
   --platform win-x64 linux-x64 mac-arm64 mac-x64 \
-  --build-root out/wrd-build-138 -j 12
+  --profile dev -j 12
 ```
 
 - 需要为交叉 Apple 工具链提供额外 GN 参数时，追加 `--mac-toolchain-args /path/to/mac-toolchain.gn`。Linux 交叉构建使用 `use_system_xcode=false`。
 - GStreamer 头文件位于自备 SDK 时，可追加 `--gstreamer-include-dir /path/to/include/gstreamer-1.0`。该参数只适用于包含 `linux-x64` 的构建。
-- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-2.3.9-138-linux-x64.tar.gz`。统一客户端和独立信令服务共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
+- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-2.4.0-138-linux-x64.tar.gz`。统一客户端和独立信令服务共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
 
 macOS 打包会对整个 `.app` 做 ad-hoc 签名，任一签名失败即停止本批归档。在 Mac 上解压后可验证签名并检查版本。面向普通用户分发时，另行完成 Developer ID 签名和公证。
 

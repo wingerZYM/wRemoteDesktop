@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/conversation.h"
 #include "remote_desktop/app/support/ui.h"
 #include "remote_desktop/shared/video_measurements.h"
 #include "remote_desktop/shared/diagnostics.h"
@@ -146,9 +147,11 @@ class Window final : public remote_desktop::ViewerWindow {
         ReportFrames();
       HMENU menu = GetMenu(hwnd_);
       loc::RefreshLanguage();
-      if (language_ != loc::EffectiveLanguage()) {
+      const bool paused = remote_desktop::ChatChannel::ViewerPaused();
+      if (paused_ != paused || language_ != loc::EffectiveLanguage()) {
+        paused_ = paused;
         language_ = loc::EffectiveLanguage();
-        SetWindowTextW(hwnd_, base::UTF8ToWide(loc::WindowTitle(Id::kDesktopTitle)).c_str());
+        SetWindowTextW(hwnd_, base::UTF8ToWide(loc::WindowTitle(paused ? Id::kDesktopPaused : Id::kDesktopTitle)).c_str());
         MENUITEMINFOW caption{sizeof(caption)};
         caption.fMask = MIIM_STRING;
         caption.dwTypeData = const_cast<wchar_t*>(Wide(Id::kDisplay));
@@ -673,6 +676,7 @@ class Window final : public remote_desktop::ViewerWindow {
   static constexpr UINT kFirstDisplay = 1000;
   HMENU display_menu_ = nullptr;  // Owned by the window's menu bar.
   std::vector<int64_t> menu_ids_;
+  bool paused_ = false;
   loc::Language language_ = loc::Language::kSystem;
   unsigned menu_revision_ = 0;
   bool displayed_ = false;

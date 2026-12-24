@@ -70,13 +70,15 @@ Result AskCustomer(std::shared_ptr<DialogState> state) {
   config.pszMainIcon = MAKEINTRESOURCEW(IDI_WRD_ASSIST);
   config.pszMainInstruction = Wide(Id::kRequestQuestion);
   std::wstring detail = std::wstring(Wide(Id::kConsentDetail)) + L"\n\n" +
-                        Wide(Id::kPrefReminderNote) + L"\n" + Wide(Id::kPrefReminder);
+                        Wide(Id::kConsentReminderNote) + L"\n" + Wide(Id::kPrefReminder);
   config.pszContent = detail.c_str();
   namespace prefs = remote_desktop::prefs;
   constexpr int kFirstInterval = 110;
   const TASKDIALOG_BUTTON intervals[] = {
-      {kFirstInterval, Wide(Id::kPrefMinutes15)}, {kFirstInterval+1, Wide(Id::kPrefMinutes30)},
-      {kFirstInterval+2, Wide(Id::kPrefMinutes60)}};
+      {kFirstInterval, Wide(Id::kPrefMinutes15)},
+      {kFirstInterval + 1, Wide(Id::kPrefMinutes30)},
+      {kFirstInterval + 2, Wide(Id::kPrefMinutes60)},
+      {kFirstInterval + prefs::kUnlimitedReminder, Wide(Id::kPrefUnlimited)}};
   config.cRadioButtons = std::size(intervals);
   config.pRadioButtons = intervals;
   config.nDefaultRadioButton = kFirstInterval + prefs::Session()[prefs::kReminder];

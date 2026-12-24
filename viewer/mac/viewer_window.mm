@@ -63,6 +63,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
   bool _videoDirty;
   bool _metalFailed;
   bool _displayed;
+  BOOL _paused;
   loc::Language _language;
   unsigned _revision;
   NSPopUpButton* _screens;
@@ -130,9 +131,12 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
     return;
   loc::RefreshLanguage();
   if (_language != loc::EffectiveLanguage()) loc::InstallMacAppMenu(true);
-  if (_language != loc::EffectiveLanguage() || _revision != _client->displays().revision()) {
+  const bool paused = remote_desktop::ChatChannel::ViewerPaused();
+  if (_paused != paused || _language != loc::EffectiveLanguage() || _revision != _client->displays().revision()) {
     _language = loc::EffectiveLanguage();
-    self.window.title = @(loc::WindowTitle(Id::kDesktopTitle).c_str());
+    _paused = paused;
+    self.window.title = @(loc::WindowTitle(
+        paused ? Id::kDesktopPaused : Id::kDesktopTitle).c_str());
     _disconnect.title = @(Tr(Id::kDisconnect));
     _revision = _client->displays().revision();
     [_screens removeAllItems];

@@ -186,7 +186,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
       return std::make_unique<MacDecoder>(true, std::move(decoder),
                                           lose_after_);
     }
-    return decoder;
+    return TrackVp9Decoder(format, std::move(decoder));
   }
 
  private:

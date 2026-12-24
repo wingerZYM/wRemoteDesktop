@@ -77,19 +77,22 @@ def prepare_peer(peer_src, peer_out, *, windows):
       host_capabilities_.append(remote_desktop::kUploadCapability);
       host_capabilities_.append(" ").append(remote_desktop::kHostSendCapability);
     }""")
+    # Install before capabilities are negotiated, even for a peer without chat/files.
+    peer = replace(peer, "  input_tracker_.set_input_stub(input_injector_.get());", """  input_tracker_.set_input_stub(input_injector_.get());
+  auto pause = base::BindRepeating([](base::WeakPtr<ClientSession> peer, bool paused) {
+    if (!peer) return;
+    remote_desktop::HostInputPause::Gate(
+        peer->input_tracker_, peer->observing_input_filter_, paused);
+  }, weak_factory_.GetWeakPtr());
+  remote_desktop::HostInputPause::Install(this, std::move(pause));""")
+    peer = replace(peer, "ClientSession::~ClientSession() {", """ClientSession::~ClientSession() {
+  remote_desktop::HostInputPause::Uninstall(this);""")
     peer = replace(peer, """  if (HasCapability(capabilities_, protocol::kFileTransferCapability)) {
     data_channel_manager_.RegisterCreateHandlerCallback(
         kFileTransferDataChannelPrefix,
         base::BindRepeating(&ClientSession::CreateFileTransferMessageHandler,
-                            base::Unretained(this)));""", """  if (HasCapability(capabilities_, remote_desktop::kUploadCapability) ||
-      HasCapability(capabilities_, remote_desktop::kChatCapability)) {
-    auto pause = base::BindRepeating([](base::WeakPtr<ClientSession> peer, bool paused) {
-      if (!peer) return;
-      if (paused) peer->input_tracker_.ReleaseAll();
-      // Independent of the policy/continue-window disable_input_filter.
-      peer->observing_input_filter_.set_enabled(!paused);
-    }, weak_factory_.GetWeakPtr());
-    auto inputs = std::make_shared<remote_desktop::HostInputPause>(std::move(pause));
+                            base::Unretained(this)));""", """  {
+    auto inputs = remote_desktop::HostInputPause::Current();
     if (HasCapability(capabilities_, remote_desktop::kChatCapability)) {
       auto chat = std::make_shared<remote_desktop::HostChat>(inputs);
       data_channel_manager_.RegisterCreateHandlerCallback(remote_desktop::kChatCapability,

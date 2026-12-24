@@ -74,6 +74,8 @@ source_set("host_core") {
     "../consent_sender.cc",
     "../consent_sender.h",
     "../host.cc",
+    "../manual_control.cc",
+    "../manual_control.h",
     "../session_files.cc",
     "../session_files.h",
     "conversation_window.cc",

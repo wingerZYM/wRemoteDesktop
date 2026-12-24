@@ -27,7 +27,7 @@ inline bool IsWaylandLocalKey(const GdkEventKey* event) {
 // when a file chooser, another window, or another application has focus.
 inline std::atomic_bool wayland_panel_open{false};
 
-inline bool IsLocalGtkAction() {
+inline bool IsLocalGtkAction(bool host = true) {
   GdkEvent* event = gtk_get_current_event();
   if (!event)
     return false;
@@ -40,7 +40,7 @@ inline bool IsLocalGtkAction() {
        type == GDK_TOUCH_BEGIN || type == GDK_TOUCH_END) &&
       device &&
       (GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())
-           ? wayland_panel_open.load()
+           ? (!host || wayland_panel_open.load())
            : (gdk_device_get_device_type(device) != GDK_DEVICE_TYPE_MASTER &&
               !g_strrstr(gdk_device_get_name(device), "XTEST")));
   gdk_event_free(event);

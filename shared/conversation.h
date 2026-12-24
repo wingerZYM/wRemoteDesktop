@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,7 +27,9 @@ class Conversation {
   Conversation();
   ~Conversation();
   enum class Kind { kIncoming, kOutgoing, kFile };
-  enum class FilePhase { kPending, kTransferring, kSaved, kCanceled, kFailed };
+  enum class FilePhase {
+    kPending, kTransferring, kSaving, kSaved, kCanceled, kFailed, kUnconfirmed
+  };
   struct Entry {
     Entry(Kind kind,
           uint64_t id,
@@ -46,6 +50,7 @@ class Conversation {
     int progress_percent = 0;
     FilePhase file_phase = FilePhase::kPending;
     bool sent_file = false;
+    bool can_reveal = false;
     // Unique across message kinds, file transfers and channel restarts.
     uint64_t sequence = 0;
     std::string time;
@@ -90,10 +95,15 @@ class Conversation {
                      uint64_t size,
                      base::RepeatingClosure accept,
                      base::RepeatingClosure cancel);
+  void FileProgress(uint64_t id, uint64_t confirmed, uint64_t size,
+                    std::optional<uint64_t> bytes_per_second);
   void FileStatus(uint64_t id,
                   l10n::Message status,
                   FilePhase phase,
-                  int progress_percent = 0);
+                  int progress_percent = 0,
+                  const base::FilePath& saved_path = {});
+  // The UI must verify the local input source before calling this.
+  void RevealFile(uint64_t id, bool (*show)(const base::FilePath&));
   void FileName(uint64_t id, std::string name, uint64_t size);
   void FileAction(uint64_t id, bool accept);
 
@@ -102,15 +112,21 @@ class Conversation {
   Entry* Find(Kind kind, uint64_t id);
   base::Lock lock_;
   View view_;
+  std::map<uint64_t, base::FilePath> saved_;
   uint64_t next_message_ = 0, next_file_ = 0;
   base::RepeatingCallback<void(std::string)> sender_;
   base::RepeatingClosure accept_, cancel_;
   base::RepeatingCallback<void(bool)> focus_;
 };
 
+l10n::Id LocalUploadProblem(UploadDialog::Failure failure,
+                            std::string_view status, l10n::Id fallback);
+
 class ChatChannel final : public remoting::protocol::MessagePipe::EventHandler {
  public:
-  ChatChannel();
+  explicit ChatChannel(bool host = false);
+  void SetHostPaused(bool paused);
+  static bool ViewerPaused() { return viewer_paused_.load(); }
   ~ChatChannel() override;
   void Close();
   void Attach(const std::string& name,
@@ -124,6 +140,9 @@ class ChatChannel final : public remoting::protocol::MessagePipe::EventHandler {
   void Send(std::string text);
   void SendDiagnostics();
   base::RepeatingTimer diagnostics_timer_;
+  const bool host_;
+  bool host_paused_ = false;
+  static inline std::atomic_bool viewer_paused_{false};
   bool peer_diagnostics_ = false;
   std::unique_ptr<remoting::protocol::MessagePipe> pipe_;
   bool open_ = false;

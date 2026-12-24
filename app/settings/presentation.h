@@ -18,14 +18,14 @@ inline Id Detail(const Row& row) {
       return Id::kPrefLanguageNote;
     case Id::kPrefReminder:
       return std::array{Id::kPrefTimeout15, Id::kPrefTimeout30,
-                        Id::kPrefTimeout60}
+                        Id::kPrefTimeout60, Id::kPrefUnlimitedNote}
           .at(row.selected);
     case Id::kPrefChat:
       return Id::kPrefChatNote;
     case Id::kPrefAudio:
       return Id::kPrefPlaybackNote;
     case Id::kPrefCodec:
-      return Id::kPrefCodecNote;
+      return row.selected == kPreferVP9 ? Id::kPrefVP9Note : Id::kPrefCodecNote;
     case Id::kPrefLimit:
       return Id::kPrefLimitNote;
     case Id::kPrefAdaptive:
@@ -61,18 +61,10 @@ inline Id DisplayTitle(const Row& row) {
   return row.title == Id::kLanguage ? Id::kPrefInterface : row.title;
 }
 
-// Only add non-editable explanatory rows and localize the reminder choices.
+// Only add non-editable explanatory rows.
 // Live actions are compared by value in Editor::Choose, so keep them intact.
 inline std::vector<Row> DisplayRows(const Editor& editor) {
   auto result = editor.Rows();
-  if (editor.page == 0) {
-    for (auto& row : result) {
-      if (row.field == kReminder && row.choices.size() == 3) {
-        row.choices = {l10n::Tr(Id::kPrefEvery15), l10n::Tr(Id::kPrefEvery30),
-                       l10n::Tr(Id::kPrefEvery60)};
-      }
-    }
-  }
   if (editor.page == 2) {
     result.back().title = Id::kPrefSignal;
     result.emplace(result.begin() + 2, Id::kPrefShareTitle,

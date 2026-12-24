@@ -94,6 +94,7 @@ constexpr std::string_view kEvents[] = {"STARTING",
                                         "ICE_SELECTED",
                                         "REVOKED"};
 constexpr std::string_view kBackends[] = {"libaom",
+                                          "libvpx",
                                           "OpenH264",
                                           "hardware",
                                           "software",

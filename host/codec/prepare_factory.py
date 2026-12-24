@@ -17,6 +17,7 @@ def local_wrapper(source):
 header = local_wrapper(wrapper_header.read_text()).replace(
     'REMOTING_PROTOCOL_WEBRTC_VIDEO_ENCODER_WRAPPER_H_', 'WRD_CODEC_WRAPPER_H_')
 header = change(header, '  bool top_off_active_',
+                '  int vp9_width_ = 0;\n  int vp9_height_ = 0;\n'
                 '  remote_desktop::H264Observation h264_observation_;\n'
                 '  remote_desktop::StillRefiner still_refiner_;\n'
                 '  bool external_h264_ = false;\n  std::shared_ptr<remote_desktop::H264Refresh> refresh_;\n'
@@ -61,6 +62,14 @@ text = change(text, "  bitrate_kbps_ = parameters.bitrate.get_sum_kbps();",
               """  remote_desktop::diagnostics::WebrtcVideoRate(parameters.target_bitrate.get_sum_bps(),
                                                   parameters.bitrate.get_sum_bps());
   bitrate_kbps_ = parameters.bitrate.get_sum_kbps();""")
+# Report the allocation handed to VP9 before the upstream VPX rate filter.
+# Use the same per-session ceiling as the other encoders on a route change.
+text = change(text, "  frame_params.bitrate_kbps = bitrate_kbps_;",
+              """  frame_params.bitrate_kbps = bitrate_kbps_;
+  if (codec_type_ == webrtc::kVideoCodecVP9) {
+    frame_params.bitrate_kbps = remote_desktop::BoundedEncoderKbps(bitrate_kbps_);
+    remote_desktop::diagnostics::EncoderRequest(frame_params.bitrate_kbps * 1000);
+  }""")
 # Chromium's software AV1 applies its own remoting bitrate floor after
 # SetRates. Give only our private copy the same policy as the VEA client.
 upstream = '"remoting/codec/webrtc_video_encoder_av1.h"'
@@ -141,6 +150,25 @@ text = change(text, "  if (desktop_frame->updated_region().is_empty() && !top_of
   if (!changed && !refresh && !refine && !top_off_active_ &&""")
 text = change(text, "  top_off_active_ = (frame->quantizer > kMinQuantizer);",
               """  external_h264_ = frame->codec == webrtc::kVideoCodecH264 && frame->quantizer > 0;
+  // VP9 uses Chromium's VPX encoder directly, outside PreferredEncoder.
+  // Count successful frames here without changing the upstream rate policy.
+  if (frame->codec == webrtc::kVideoCodecVP9) {
+    const int width = frame->dimensions.width();
+    const int height = frame->dimensions.height();
+    if (!vp9_width_)
+      remote_desktop::Status("VIDEO_ENCODER codec=VP9 backend=libvpx");
+    remote_desktop::diagnostics::EncodedFrame(
+        frame->data->size(), width, height, frame->key_frame,
+        vp9_width_ != width || vp9_height_ != height);
+    vp9_width_ = width;
+    vp9_height_ = height;
+    // M138 moves the stats into the output frame. Newer versions clone them.
+    const auto& stats = *frame->stats;
+    remote_desktop::diagnostics::VideoTiming(
+        0, -1,
+        (stats.capture_ended_time - stats.capture_started_time).InMillisecondsF(),
+        (stats.encode_ended_time - stats.encode_started_time).InMillisecondsF());
+  }
   last_unquantized_ = frame->quantizer == 0 &&
       (codec_type_ == webrtc::kVideoCodecH264 || codec_type_ == webrtc::kVideoCodecAV1);
   top_off_active_ = !external_h264_ && (frame->quantizer > kMinQuantizer);""")
@@ -206,7 +234,9 @@ text = change(text, text[start:end], """  if (codec_type_ != webrtc::kVideoCodec
   }
 
 """)
-text = '#include "remote_desktop/shared/video_feedback.h"\n' + text
+text = ('#include "remote_desktop/shared/runtime.h"\n'
+        '#include "remote_desktop/shared/video_rate.h"\n'
+        '#include "remote_desktop/shared/video_feedback.h"\n' + text)
 text = change(text, "    frame_stats_->encode_ended_time = base::TimeTicks::Now();",
               """    frame_stats_->encode_ended_time = base::TimeTicks::Now();
     if (remote_desktop::measure_video_work.load()) {

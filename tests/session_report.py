@@ -109,7 +109,13 @@ def valid_relay(start, row):
             return False
         if row.get("first_limit") != limit:
             return False
-    if start.get("expect_software"):
+    require_vp9 = start.get("prefer_codec") == "vp9" and not start.get("h264_only")
+    if require_vp9 and row.get("codec") != "VP9":
+        return False
+    if row.get("codec") == "VP9" and (require_vp9 or start.get("expect_software")):
+        if row.get("backend") != "libvpx" or row.get("vp9_decoded") is not True:
+            return False
+    elif start.get("expect_software"):
         backend = {"AV1": "libaom", "H264": "OpenH264"}.get(row.get("codec"))
         reason = row.get("fallback", {}).get("encoder")
         if not backend or row.get("backend") != backend or reason not in (

@@ -29,6 +29,8 @@ enum Field : size_t {
   kFiles,
   kCount
 };
+// Keep the first three indices stable for the native preferences and tests.
+enum CodecChoice { kCodecAuto, kPreferH264, kPreferAV1, kPreferVP9 };
 enum class Result { kOk, kInvalid, kNewer, kBusy, kConflict, kIo };
 struct Values {
   std::array<int, kCount> choices{0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1};
@@ -62,6 +64,9 @@ void ApplyVideo(const Values& values, bool host, base::CommandLine& args);
 // session options once inside that child, independently of live UI language.
 const Values& Session();
 void InitializeSession(bool host);
+// The fourth menu item disables periodic confirmation for an approved
+// session. Zero minutes is an internal sentinel, never a persisted interval.
+inline constexpr int kUnlimitedReminder = 3;
 int ReminderMinutes(int choice);
 bool ApproveSharing(int choice);
 int ApprovedMinutes();

@@ -1,4 +1,6 @@
 #import "remote_desktop/host/mac/sharing_ui.h"
+#include "remote_desktop/host/manual_control.h"
+#import "remote_desktop/shared/mac/local_action.h"
 
 #include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/app/l10n/language.h"
@@ -22,10 +24,12 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
   alert.icon = SharingIcon();
   alert.messageText = @(Tr(Id::kRequestQuestion));
   alert.informativeText = [NSString stringWithFormat:@"%@\n%@", @(Tr(Id::kConsentDetail)),
-                                                    @(Tr(Id::kPrefReminderNote))];
+                                                    @(Tr(Id::kConsentReminderNote))];
   NSPopUpButton* interval = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 260, 26) pullsDown:NO];
-  for (auto id : {Id::kPrefMinutes15, Id::kPrefMinutes30, Id::kPrefMinutes60})
+  for (auto id : {Id::kPrefMinutes15, Id::kPrefMinutes30, Id::kPrefMinutes60,
+                  Id::kPrefUnlimited})
     [interval addItemWithTitle:[NSString stringWithFormat:@"%@ · %@", @(Tr(Id::kPrefReminder)), @(Tr(id))]];
+  [interval sizeToFit];
   [interval selectItemAtIndex:remote_desktop::prefs::Session()[remote_desktop::prefs::kReminder]];
   alert.accessoryView = interval;
   NSButton* cancel = [alert addButtonWithTitle:@(Tr(Id::kCancel))];
@@ -51,6 +55,7 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
 @property(nonatomic, strong) NSTextField* detail;
 @property(nonatomic, strong) NSButton* more;
 @property(nonatomic, strong) NSButton* stop;
+@property(nonatomic, strong) NSButton* pauseButton;
 @property(nonatomic, strong) NSButton* alignment;
 @property(nonatomic, copy) void (^updateAlignment)();
 @property(nonatomic) CGFloat maxWidth;
@@ -58,6 +63,7 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
 @end
 
 @implementation WRDSharingBarView
+@synthesize pauseButton = _pauseButton;
 @synthesize icon = _icon, heading = _heading, detail = _detail;
 @synthesize more = _more, stop = _stop, alignment = _alignment;
 @synthesize updateAlignment = _updateAlignment, maxWidth = _maxWidth;
@@ -66,6 +72,13 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
 }
 - (BOOL)mouseDownCanMoveWindow {
   return YES;
+}
+
+- (void)toggleInput:(id)sender {
+  if (!self.detail.hidden && remote_desktop::IsLocalMacAction(NSApp.currentEvent)) {
+    remote_desktop::ManualControl::Get().Toggle();
+    [self refresh];
+  }
 }
 
 - (void)toggleDetails:(id)sender {
@@ -83,7 +96,10 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
     return;
   }
   owner.title = @(Tr(Id::kSharingTitle));
-  self.heading.stringValue = @(Tr(Id::kSharingHeading));
+  const bool paused = remote_desktop::ManualControl::Get().paused();
+  self.heading.stringValue = @(Tr(paused ? Id::kSharingPaused : Id::kSharingHeading));
+  self.pauseButton.hidden = self.detail.hidden;
+  self.pauseButton.title = @(Tr(paused ? Id::kResumeRemote : Id::kPauseRemote));
   self.detail.stringValue = @(Tr(Id::kSharingDetail));
   self.stop.title = @(Tr(Id::kStopSharing));
   // Reserve the same space for both labels so Stop stays under the pointer.
@@ -137,7 +153,11 @@ NSAlert* WRDSharingPrompt(id target, SEL cancelAction, SEL acceptAction) {
     const CGFloat bodyWidth = width - left - pad;
     self.detail.frame = NSMakeRect(left, bottom + gap, bodyWidth,
                                    textHeight(self.detail, bodyWidth));
-    bottom = NSMaxY(self.detail.frame);
+    [self.pauseButton sizeToFit];
+    NSSize action = self.pauseButton.frame.size;
+    self.pauseButton.frame = NSMakeRect(left, NSMaxY(self.detail.frame) + gap,
+                                        action.width, action.height);
+    bottom = NSMaxY(self.pauseButton.frame);
   }
   NSSize size = NSMakeSize(width, bottom + inset);
   [owner setContentSize:size];
@@ -177,6 +197,10 @@ void WRDLayoutSharingBar(NSWindow* window,
   bar.more.bezelStyle = NSBezelStyleRounded;
   bar.more.controlSize = NSControlSizeSmall;
   bar.more.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+  bar.pauseButton = [NSButton buttonWithTitle:@""
+                                       target:bar
+                                       action:@selector(toggleInput:)];
+  bar.pauseButton.bezelStyle = NSBezelStyleRounded;
   bar.stop = stop;
   stop.bezelStyle = NSBezelStyleRounded;
   stop.hasDestructiveAction = YES;
@@ -185,7 +209,7 @@ void WRDLayoutSharingBar(NSWindow* window,
   if (alignment) {
     [bar addSubview:alignment];
   }
-  for (NSView* view in @[ bar.icon, bar.heading, bar.detail, bar.more, stop ]) {
+  for (NSView* view in @[ bar.icon, bar.heading, bar.detail, bar.more, bar.pauseButton, stop ]) {
     [bar addSubview:view];
   }
   [NSNotificationCenter.defaultCenter

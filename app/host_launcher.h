@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/save_receipt.h"
 #include "remote_desktop/shared/invitation.h"
 
 namespace remote_desktop {
@@ -66,6 +67,7 @@ class HostLauncher {
   bool connected_ = false;
   AfterStop after_stop_ = AfterStop::kEnd;
   State state_ = State::kIdle;
+  SaveReceipt receipt_;
   Attempt attempt_ = 0;
   l10n::Id status_ = l10n::Id::kEmpty;
   l10n::Id failure_ = l10n::Id::kEmpty;

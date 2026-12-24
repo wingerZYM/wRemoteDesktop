@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "remote_desktop/app/viewer_status.h"
+#include "remote_desktop/app/save_receipt.h"
 
 namespace remote_desktop {
 
@@ -13,11 +14,14 @@ namespace remote_desktop {
 // stop timers.
 class ViewerLauncher {
  public:
+  ViewerLauncher();
   using Attempt = uint64_t;
 
   static constexpr int kStartupTimeoutSeconds = 60;
   enum class StopReason { kUser, kSessionError };
 
+  // Shared launchers can start a Host attempt without starting another Viewer.
+  void ResetForHosting();
   void InputChanged(std::string_view input);
   std::optional<Attempt> Start();
   void LaunchFailed(Attempt attempt, l10n::Id reason = l10n::Id::kLaunchViewerError);
@@ -42,6 +46,7 @@ class ViewerLauncher {
  private:
   enum class State { kIdle, kRunning, kUserStopping, kAborting };
   State state_ = State::kIdle;
+  SaveReceipt receipt_;
   Attempt attempt_ = 0;
   bool valid_input_ = false;
   ViewerStatus progress_;

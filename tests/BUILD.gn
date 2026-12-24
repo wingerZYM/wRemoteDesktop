@@ -77,10 +77,20 @@ if (is_mac || is_linux) {
     testonly = true
     deps = [ "//base", "//remote_desktop/app/l10n" ]
     if (is_mac) {
-      sources = [ "mac_sharing_language_test.mm", "../host/mac/sharing_ui.mm", "../host/mac/sharing_ui.h" ]
+      sources = [
+        "mac_sharing_language_test.mm",
+        "../host/manual_control.cc",
+        "../host/mac/sharing_ui.mm",
+        "../host/mac/sharing_ui.h",
+      ]
       frameworks = [ "AppKit.framework" ]
     } else {
-      sources = [ "gtk_sharing_language_test.cc", "../host/linux/sharing_ui.cc", "../host/linux/sharing_ui.h" ]
+      sources = [
+        "gtk_sharing_language_test.cc",
+        "../host/manual_control.cc",
+        "../host/linux/sharing_ui.cc",
+        "../host/linux/sharing_ui.h",
+      ]
       configs += [ "//remote_desktop:gtk3" ]
     }
     deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
@@ -134,6 +144,32 @@ executable("viewer_launcher_test") {
 }
 
 if (is_linux) {
+  executable("upload_flow_test") {
+    testonly = true
+    sources = [ "upload_flow_test.cc" ]
+    deps = [
+      "//base",
+      "//base/test:test_support",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/shared:upload",
+      "//remote_desktop/shared:upload_proto",
+      "//remoting/base",
+      "//testing/gtest",
+    ]
+  }
+
+  # Opt-in experiment against the checked-out WebRTC, outside release suites.
+  executable("webrtc_loss_recovery_test") {
+    testonly = true
+    sources = [ "webrtc_loss_recovery_test.cc" ]
+    deps = [
+      "//base",
+      "//testing/gtest",
+      "//testing/gtest:gtest_main",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+
   executable("video_pacer_test") {
     testonly = true
     sources = [
@@ -451,6 +487,7 @@ if (is_win) {
     testonly = true
     sources = [
       "win_settings_test.cc",
+      "../host/manual_control.cc",
       "win_sharing.rc",
       "../host/win/sharing_bar.cc",
       "../host/win/sharing_bar.h",
@@ -665,6 +702,8 @@ if ((is_mac && wrd_mac_hardware_encoding) || (is_linux && wrd_linux_hardware_enc
     testonly = true
     sources = [ "host_codec_test.cc", "vea_rate_check.h" ]
     deps = [
+      "//remote_desktop/app/settings",
+      "//remote_desktop/viewer:decoder_formats",
       "//remote_desktop/shared:diagnostics",
       "//remote_desktop/shared:video_rate",
       "//base",
@@ -766,6 +805,7 @@ if (is_linux) {
   executable("continue_timer_test") {
     testonly = true
     sources = [
+      "../host/manual_control.cc",
       "../host/session_files.cc",
       "../host/session_files.h",
       "continue_timer_test.cc",
@@ -783,6 +823,7 @@ if (is_linux) {
       "//remote_desktop/shared:upload_proto",
       "//remoting/base",
       "//remoting/host:common",
+      "//remoting/protocol",
       "//remoting/proto",
     ]
   }

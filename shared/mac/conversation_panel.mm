@@ -129,7 +129,7 @@ static NSColor* MessageColor(uint32_t rgb) {
   NSProgressIndicator* _progress;
   NSButton *_accept, *_cancel;
   NSRect _bubble;
-  BOOL _outgoing, _host;
+  BOOL _outgoing, _host, _reveal;
   uint64_t _fileId;
   remote_desktop::ConversationColors _light, _dark;
   remote_desktop::Conversation::FilePhase _phase;
@@ -182,6 +182,17 @@ static NSColor* MessageColor(uint32_t rgb) {
   return self;
 }
 - (void)act:(id)sender {
+  if (_reveal && sender == _accept) {
+    if (remote_desktop::IsLocalMacAction(NSApp.currentEvent)) {
+      remote_desktop::Conversation::Get().RevealFile(
+          _fileId, [](const base::FilePath& path) {
+            NSURL* url = [NSURL fileURLWithPath:base::SysUTF8ToNSString(path.value())];
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ url ]];
+            return true;
+          });
+    }
+    return;
+  }
   if (!_host || remote_desktop::IsLocalMacAction(NSApp.currentEvent))
     remote_desktop::Conversation::Get().FileAction(_fileId, sender == _accept);
 }
@@ -195,8 +206,10 @@ static NSColor* MessageColor(uint32_t rgb) {
   _caption.stringValue = base::SysUTF8ToNSString(entry.Caption());
   _date.stringValue = date;
   _date.hidden = !date.length;
-  _accept.title = @(remote_desktop::l10n::Tr(Id::kPickDestination));
-  _accept.hidden = !accept;
+  _reveal = entry.can_reveal;
+  _accept.title = @(remote_desktop::l10n::Tr(
+      _reveal ? Id::kShowInFolder : Id::kPickDestination));
+  _accept.hidden = !accept && !_reveal;
   _cancel.hidden = !cancel;
   _cancel.title = accept ? @(remote_desktop::l10n::Tr(Id::kReject))
                          : @(remote_desktop::l10n::Tr(Id::kCancelTransfer));
@@ -229,10 +242,13 @@ static NSColor* MessageColor(uint32_t rgb) {
   const CGFloat progressHeight = _progress && !_progress.hidden ? 12 : 0;
   _progress.frame = NSMakeRect(x + 10, y + h + 8, w - 20, progressHeight);
   _bubble = NSMakeRect(x, y, w, h + 14 + progressHeight + (actions ? 32 : 0));
+  const CGFloat actionX = x + floor((w - actions) / 2);
+  const CGFloat actionY = y + h + 10 + progressHeight;
   if (acceptWidth)
-    _accept.frame = NSMakeRect(x + 10, y + h + 10 + progressHeight, acceptWidth, 28);
+    _accept.frame = NSMakeRect(actionX, actionY, acceptWidth, 28);
   if (cancelWidth)
-    _cancel.frame = NSMakeRect(x + 10 + acceptWidth + gap, y + h + 10 + progressHeight, cancelWidth, 28);
+    _cancel.frame =
+        NSMakeRect(actionX + acceptWidth + gap, actionY, cancelWidth, 28);
   _caption.frame = NSMakeRect(10, NSMaxY(_bubble) + 3, width - 20, 17);
   return NSMaxY(_caption.frame) + 8;
 }

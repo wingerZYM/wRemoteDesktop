@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 from field_results import check_fields, digest
-from normalize_route_switch import normalize
+from normalize_route_switch import endpoints, normalize
+import playback_evidence
 from test_field_results import FieldFixture
 from test_route_switch import timeline
 from verify_route_switch import verify
@@ -101,6 +102,38 @@ class NormalizeTest(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 normalize(host, viewer)
             self.assertNotIn("discard-me", str(caught.exception))
+
+    def test_playback_preserves_first_frame_and_zero_paint(self):
+        rows = timeline()
+        early = dict(rows[7], at_ms=12000, paint_fps="0")
+        logs = split_logs(rows[:7] + [early, rows[7]], self.folder)
+        lines = logs[1].read_text().splitlines()
+        lines.insert(2, "200 FIRST_FRAME")
+        logs[1].write_text("\n".join(lines))
+        with self.assertRaisesRegex(ValueError, "playback"):
+            normalize(*logs)
+        events = endpoints(*logs)
+        evidence = playback_evidence.timeline(events)
+        self.assertEqual(evidence["first"], 100)
+        self.assertEqual(evidence["phases"][1]["paints"][0], [12000, False])
+        for field, bad in (("sender_ok", 0), ("limit_bps", 0), ("connection", 9)):
+            altered = [dict(r, **{field: bad}) if r["event"] == "VIDEO_SAMPLE" and
+                       r["route_epoch"] == 2 else r for r in events]
+            with self.assertRaises(ValueError):
+                playback_evidence.timeline(altered)
+
+    def test_candidate_resolution_requires_live_generation(self):
+        rows = timeline()
+        rows[0]["remote"] = "prflx"
+        logs = split_logs(rows, self.folder)
+        lines = logs[1].read_text().splitlines()
+        lines[2:2] = ["200 FIRST_FRAME", "300 ICE_RESOLVED generation=1 remote=srflx"]
+        logs[1].write_text("\n".join(lines))
+        events = endpoints(*logs)
+        self.assertEqual(len(playback_evidence.timeline(events)["phases"]), 2)
+        next(r for r in events if r["event"] == "ICE_RESOLVED")["generation"] = 2
+        with self.assertRaisesRegex(ValueError, "stale"):
+            playback_evidence.timeline(events)
 
     def test_early_paint_is_not_evidence(self):
         rows = timeline()

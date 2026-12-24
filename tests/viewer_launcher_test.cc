@@ -9,6 +9,30 @@ namespace {
 using remote_desktop::ViewerLauncher;
 using remote_desktop::l10n::Id;
 
+TEST(ViewerLauncherTest, ExitWhileAwaitingReceiptAndLateReply) {
+  ViewerLauncher viewer;
+  viewer.InputChanged("111111111111");
+  const auto first = viewer.Start().value();
+  viewer.OnLine(first, "UPLOAD_WAITING_RECEIPT");
+  viewer.Finished(first, false);
+  viewer.InputChanged("222222222222");
+  EXPECT_EQ(viewer.message().id, Id::kSaveUnconfirmed);
+  const auto next = viewer.Start().value();
+  EXPECT_EQ(viewer.message().id, Id::kVerifying);
+  viewer.OnLine(next, "UPLOAD_WAITING_RECEIPT");
+  viewer.Stop();
+  viewer.OnLine(next, "UPLOAD_CANCELED");
+  viewer.Finished(next, true);
+  EXPECT_NE(viewer.message().id, Id::kSaveUnconfirmed);
+  viewer.InputChanged("333333333333");
+  const auto third = viewer.Start().value();
+  viewer.OnLine(third, "UPLOAD_UNCONFIRMED");
+  viewer.Finished(third, true);
+  viewer.ResetForHosting();
+  EXPECT_EQ(viewer.message().id, Id::kEnterHostCode);
+  EXPECT_FALSE(viewer.button_enabled());
+}
+
 TEST(ViewerLauncherTest, ActionsAndReconnect) {
   ViewerLauncher launcher;
   ASSERT_TRUE(launcher.input_enabled());

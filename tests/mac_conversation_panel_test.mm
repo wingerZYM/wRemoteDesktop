@@ -5,6 +5,7 @@
 
 #include "base/at_exit.h"
 #include "base/base_paths_mac.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/path_service.h"
@@ -37,6 +38,18 @@ NSRect CheckActionFits(NSView* cardBody, NSString* title) {
   EXPECT_GE(NSWidth(button.frame), ceil(button.fittingSize.width));
   EXPECT_LE(NSMaxX(button.frame), NSMaxX(cardBody.frame) + 1);
   return button.frame;
+}
+
+void CheckActionsCentered(NSView* body, NSRect actions) {
+  // The track spans the content area, including the file icon.
+  for (NSView* child in body.superview.subviews) {
+    if ([child isKindOfClass:NSProgressIndicator.class]) {
+      EXPECT_GT(NSWidth(child.frame), 0);
+      EXPECT_NEAR(NSMidX(actions), NSMidX(child.frame), 0.5);
+      return;
+    }
+  }
+  FAIL() << "Missing file progress indicator";
 }
 
 // Opt in on an unlocked test desktop. Only the test's own windows participate.
@@ -174,14 +187,13 @@ TEST(MacConversationTest, MessageTransferAndFocus) {
     NSRect save = CheckActionFits(file, @"Save as…");
     NSRect decline = CheckActionFits(file, @"Decline");
     EXPECT_LT(NSMaxX(save), NSMinX(decline));
+    CheckActionsCentered(file, NSUnionRect(save, decline));
     EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
         remote_desktop::l10n::Language::kChinese));
     [panel refreshCanSendFile:YES];
     [button performClick:nil];
     EXPECT_EQ(picked, !host);
-    model.FileStatus(id, {remote_desktop::l10n::Id::kByteCount, "50%  12 / 24"},
-                     remote_desktop::Conversation::FilePhase::kTransferring,
-                     50);
+    model.FileProgress(id, 12, 24, 1024);
     [panel close];
     [panel refreshCanSendFile:YES];
     EXPECT_TRUE(!window.isVisible);
@@ -195,22 +207,44 @@ TEST(MacConversationTest, MessageTransferAndFocus) {
       }
     }
     EXPECT_TRUE(progress && !progress.hidden && progress.doubleValue == 50);
-    EXPECT_TRUE(Find(root, @"运行日志.txt\n24 字节\n50%  12 / 24 字节") ==
+    EXPECT_TRUE(Find(root, @"运行日志.txt\n传输中 50% · 1.0 KiB/s\n12 B / 24 B") ==
                 file);
     EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
         remote_desktop::l10n::Language::kEnglish));
     [panel refreshCanSendFile:YES];
-    EXPECT_TRUE(Find(root, @"运行日志.txt\n24 bytes\n50%  12 / 24 bytes") ==
+    EXPECT_TRUE(Find(root, @"运行日志.txt\nTransferring 50% · 1.0 KiB/s\n12 B / 24 B") ==
                 file);
+    if (!host) {
+      CheckActionsCentered(file, CheckActionFits(file, @"Cancel transfer"));
+    }
     EXPECT_TRUE(Find(root, @"Today") && Find(root, @"窗口打开了") == incoming);
     EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
         remote_desktop::l10n::Language::kChinese));
-    model.FileStatus(id, remote_desktop::l10n::Id::kSaved,
-                     remote_desktop::Conversation::FilePhase::kSaved);
+    model.FileStatus(id, remote_desktop::l10n::Id::kSavingFile,
+                     remote_desktop::Conversation::FilePhase::kSaving);
     [panel refreshCanSendFile:YES];
-    EXPECT_TRUE(progress.hidden);
-    EXPECT_TRUE(Find(root, @"运行日志.txt\n24 字节\n已保存") == file &&
-                button.hidden);
+    EXPECT_TRUE(progress.hidden && button.hidden);
+    EXPECT_TRUE(Find(root, @"运行日志.txt\n24 字节\n正在保存…") == file);
+    auto path = profile.GetPath().AppendASCII("renamed.txt");
+    ASSERT_TRUE(base::WriteFile(path, "test"));
+    model.FileStatus(id, remote_desktop::l10n::Id::kSaved,
+                     remote_desktop::Conversation::FilePhase::kSaved, 0, path);
+    [panel refreshCanSendFile:YES];
+    EXPECT_TRUE(progress.hidden && !button.hidden);
+    EXPECT_TRUE(Find(root, @"renamed.txt\n24 字节\n已保存") == file);
+    CheckActionsCentered(file, CheckActionFits(file, @"在文件夹中显示"));
+    NSButton* reveal = (NSButton*)Find(root, @"在文件夹中显示");
+    ASSERT_TRUE(base::DeleteFile(path));
+    [reveal sendAction:reveal.action to:reveal.target];
+    [panel refreshCanSendFile:YES];
+    EXPECT_FALSE(reveal.hidden);
+    model.RevealFile(id, [](const base::FilePath&) {
+      ADD_FAILURE();
+      return false;
+    });
+    [panel refreshCanSendFile:YES];
+    EXPECT_TRUE(reveal.hidden);
+    EXPECT_TRUE(Find(root, @"renamed.txt\n24 字节\n已保存，文件可能已移动或删除") == file);
     EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
         remote_desktop::l10n::Language::kEnglish));
     auto transfer = model.StartFile(true, {}, 0, {}, noop);
@@ -218,7 +252,8 @@ TEST(MacConversationTest, MessageTransferAndFocus) {
     [panel refreshCanSendFile:YES];
     NSView* shortBody = Find(root, @"a\n1 byte\nWaiting for the recipient");
     EXPECT_TRUE(shortBody);
-    CheckActionFits(shortBody, @"Cancel transfer");
+    CheckActionsCentered(shortBody,
+                         CheckActionFits(shortBody, @"Cancel transfer"));
     [panel close];
     std::puts("PASS AppKit message sides, caption geometry, file card identity "
               "and local actions");

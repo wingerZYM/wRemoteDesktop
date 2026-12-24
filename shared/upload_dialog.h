@@ -1,6 +1,8 @@
 #ifndef REMOTE_DESKTOP_SHARED_UPLOAD_DIALOG_H_
 #define REMOTE_DESKTOP_SHARED_UPLOAD_DIALOG_H_
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,7 +22,17 @@ class UploadDialog {
   virtual void Show(bool sender, std::string name, uint64_t size,
                     Picked picked, base::OnceClosure cancel) = 0;
   virtual void Offered(const std::string& name, uint64_t size) {}
+  // The final write can still fail to publish. Only the result is terminal.
+  static int Percent(uint64_t confirmed, uint64_t size) {
+    return size ? std::min(99, static_cast<int>(100.0 * confirmed / size)) : 0;
+  }
   virtual void Progress(uint64_t bytes, uint64_t size) = 0;
+  // The end marker commits the transfer. A successful receipt is still pending.
+  virtual void Saving() {}
+  enum class Failure { kNone, kRead, kWrite, kSave };
+  // The path stays local. Only the generic protocol error goes to the peer.
+  virtual void Outcome(std::string_view status, Failure failure,
+                       const base::FilePath& saved_path);
   virtual void Result(std::string_view status) {}
 };
 #if BUILDFLAG(IS_WIN)
