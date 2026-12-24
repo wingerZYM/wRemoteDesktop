@@ -301,6 +301,8 @@ static NSColor* MessageColor(uint32_t rgb) {
   base::RepeatingClosure _sendFile;
 }
 
+@synthesize viewerWindow = _viewerWindow;
+
 - (instancetype)initWithSendFile:(base::RepeatingClosure)sendFile {
   if ((self = [super init])) {
     _sendFile = std::move(sendFile);
@@ -312,6 +314,7 @@ static NSColor* MessageColor(uint32_t rgb) {
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
     _window.releasedWhenClosed = NO;
+    _window.delegate = self;
     _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
     _window.title = @(remote_desktop::l10n::Tr(Id::kChat));
     _window.contentMinSize = NSMakeSize(420, 220);
@@ -356,15 +359,26 @@ static NSColor* MessageColor(uint32_t rgb) {
 - (instancetype)initForHostWithSendFile:(base::RepeatingClosure)sendFile {
   if ((self = [self initWithSendFile:std::move(sendFile)])) {
     _host = YES;
-    _window.delegate = self;
   }
   return self;
 }
 - (void)windowDidBecomeKey:(NSNotification*)note {
-  remote_desktop::Conversation::Get().SetEditing(true);
+  if (_host)
+    remote_desktop::Conversation::Get().SetEditing(true);
 }
 - (void)windowDidResignKey:(NSNotification*)note {
-  remote_desktop::Conversation::Get().SetEditing(false);
+  if (_host)
+    remote_desktop::Conversation::Get().SetEditing(false);
+}
+- (void)windowWillClose:(NSNotification*)note {
+  // Closing the separate chat window can leave an active app with no key
+  // window. Keep the Viewer's existing first responder and never activate
+  // the app or take focus from another window or a file picker.
+  NSWindow* viewer = self.viewerWindow;
+  if (!_host && _window.isKeyWindow && NSApp.isActive && !NSApp.modalWindow &&
+      !viewer.attachedSheet && viewer.isVisible && !viewer.isMiniaturized) {
+    [viewer makeKeyWindow];
+  }
 }
 - (BOOL)allowAction {
   return !_host || remote_desktop::IsLocalMacAction(NSApp.currentEvent);
@@ -406,7 +420,7 @@ static NSColor* MessageColor(uint32_t rgb) {
       _entry.accessibilityLabel =
           @(remote_desktop::l10n::Tr(Id::kEnterMessage));
     }
-    const BOOL reveal = next.notices > _view.notices &&
+    const BOOL reveal = next.reveals > _view.reveals &&
                         (!_window.isVisible || _window.isMiniaturized);
     const BOOL follow = reveal ||
         NSMaxY(_history.visibleRect) >= NSHeight(_history.bounds) - 2;

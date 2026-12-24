@@ -2,8 +2,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/check.h"
 #include "base/compiler_specific.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/webrtc/api/video/encoded_image.h"
 #include "third_party/webrtc/modules/rtp_rtcp/source/rtp_packet_to_send.h"  // nogncheck
 #include "third_party/webrtc/modules/rtp_rtcp/source/rtp_packetizer_av1.h"  // nogncheck
@@ -20,7 +20,7 @@ inline void RoundTripAv1Payload(webrtc::EncodedImage& image) {
       image.FrameType(), true);
   std::vector<webrtc::RtpPacketToSend> packets;
   while (sender.NumPackets()) {
-    CHECK(sender.NextPacket(&packets.emplace_back(nullptr)));
+    ASSERT_TRUE(sender.NextPacket(&packets.emplace_back(nullptr)));
   }
   std::vector<Payload> payloads;
   for (const auto& packet : packets) {
@@ -28,7 +28,7 @@ inline void RoundTripAv1Payload(webrtc::EncodedImage& image) {
   }
   webrtc::VideoRtpDepacketizerAv1 receiver;
   auto received = receiver.AssembleFrame(payloads);
-  CHECK(received && received->size());
+  ASSERT_TRUE(received && received->size());
   image.SetEncodedData(received);
 }
 }  // namespace remote_desktop::test

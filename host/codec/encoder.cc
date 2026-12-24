@@ -194,11 +194,13 @@ class PreferredEncoder final : public Encoder {
   PreferredEncoder(webrtc::VideoCodecType codec,
                    std::unique_ptr<Encoder> software,
                    std::unique_ptr<Encoder> hardware,
-                   HardwareRetry retry = {})
+                   HardwareRetry retry = {},
+                   std::shared_ptr<H264Refresh> refresh = nullptr)
       : codec_(codec),
         software_(std::move(software)),
         gpu_(std::move(hardware)),
-        retry_(std::move(retry)) {}
+        retry_(std::move(retry)),
+        refresh_(std::move(refresh)) {}
   void Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
               const FrameParams& params,
               EncodeCallback done) override {
@@ -248,7 +250,7 @@ class PreferredEncoder final : public Encoder {
       retry_ = base::BindOnce(&CreateNativeHardwareEncoder, codec_);
 #endif
     backend_ = Backend::kVea;
-    gpu_ = CreateVeaEncoder(codec_, size, fps);
+    gpu_ = CreateVeaEncoder(codec_, size, fps, refresh_);
     if (!gpu_)
       TryCompatibilityEncoder("unsupported-profile");
   }
@@ -411,6 +413,7 @@ class PreferredEncoder final : public Encoder {
   std::unique_ptr<Encoder> software_;
   std::unique_ptr<Encoder> gpu_;
   HardwareRetry retry_;
+  const std::shared_ptr<H264Refresh> refresh_;
   std::unique_ptr<webrtc::SharedDesktopFrame> pending_;
   FrameParams params_;
   EncodeCallback done_;
@@ -430,10 +433,11 @@ class PreferredEncoder final : public Encoder {
 
 std::unique_ptr<Encoder> CreateDesktopH264Encoder(
     std::unique_ptr<Encoder> hardware,
-    HardwareRetry retry) {
+    HardwareRetry retry,
+    std::shared_ptr<H264Refresh> refresh) {
   return std::make_unique<PreferredEncoder>(
       webrtc::kVideoCodecH264, std::make_unique<OpenH264Encoder>(),
-      std::move(hardware), std::move(retry));
+      std::move(hardware), std::move(retry), std::move(refresh));
 }
 std::unique_ptr<Encoder> CreateDesktopAv1Encoder(
     std::unique_ptr<Encoder> software,

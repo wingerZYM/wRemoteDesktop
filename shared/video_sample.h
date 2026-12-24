@@ -15,11 +15,19 @@ struct EncodedTotals {
   uint64_t keys = 0;
 };
 
+// The delay sum and count cover the same outbound RTP packets, including
+// retransmissions. Neither measures packets still in the pacer.
+struct PacketSendTiming {
+  uint64_t packets = 0;
+  uint64_t delay_us = 0;
+};
+
 struct RtpTotals {
   uint64_t payload = 0;  // WebRTC includes retransmitted payload here.
   uint64_t retransmitted = 0;
   uint32_t nack = 0;
   uint32_t pli = 0;
+  std::optional<PacketSendTiming> timing = std::nullopt;
 };
 
 struct VideoReading {
@@ -47,6 +55,7 @@ struct VideoInterval {
   uint64_t retry_bytes = 0;
   uint64_t nack = 0;
   uint64_t pli = 0;
+  std::optional<PacketSendTiming> timing = std::nullopt;
 };
 
 // Measure the entire connection. Rebase instead of mixing incompatible

@@ -1,10 +1,10 @@
 #include <cstdio>
 
-#include "base/check.h"
 #include "remote_desktop/viewer/display_selection.h"
 #include "remoting/proto/control.pb.h"
 #include "remoting/proto/event.pb.h"
 #include "remoting/protocol/fractional_input_filter.h"
+#include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
 
@@ -19,7 +19,7 @@ class MouseSink : public remoting::protocol::InputFilter {
 
 }  // namespace
 
-int main() {
+TEST(DisplaySelectionTest, CoordinatesReplacementAndUnplug) {
   remote_desktop::DisplaySelection selection;
   remoting::protocol::VideoLayout layout;
   layout.add_video_track()->set_width(3840);  // Legacy whole-desktop geometry.
@@ -39,9 +39,9 @@ int main() {
   main->set_width(1920);
   main->set_height(1080);
   layout.set_primary_screen_id(0);
-  CHECK(selection.Update(layout));
-  CHECK(selection.items().size() == 2 && selection.selected() == 0);
-  CHECK(selection.stream() == "left");
+  ASSERT_TRUE(selection.Update(layout));
+  ASSERT_TRUE(selection.items().size() == 2 && selection.selected() == 0);
+  ASSERT_TRUE(selection.stream() == "left");
   MouseSink sink;
   remoting::protocol::FractionalInputFilter host(&sink);
   host.set_video_layout(layout);
@@ -51,26 +51,26 @@ int main() {
   center->set_y(0.5f);
   center->set_screen_id(selection.selected().value());
   host.InjectMouseEvent(click);
-  CHECK(sink.last.x() == 960 && sink.last.y() == 540);
-  CHECK(selection.Select(kSecondary) && selection.stream() == "right");
+  ASSERT_TRUE(sink.last.x() == 960 && sink.last.y() == 540);
+  ASSERT_TRUE(selection.Select(kSecondary) && selection.stream() == "right");
   center->set_screen_id(selection.selected().value());
   host.InjectMouseEvent(click);
-  CHECK(sink.last.x() == 2880 && sink.last.y() == 540);
-  CHECK(!selection.Select(99) && selection.selected() == kSecondary);
+  ASSERT_TRUE(sink.last.x() == 2880 && sink.last.y() == 540);
+  ASSERT_TRUE(!selection.Select(99) && selection.selected() == kSecondary);
   const auto revision = selection.revision();
-  CHECK(!selection.Update(layout) && selection.revision() == revision);
+  ASSERT_TRUE(!selection.Update(layout) && selection.revision() == revision);
   layout.mutable_video_track()->SwapElements(1, 2);
-  CHECK(!selection.Update(layout) && selection.revision() != revision);
-  CHECK(selection.selected() == kSecondary);
+  ASSERT_TRUE(!selection.Update(layout) && selection.revision() != revision);
+  ASSERT_TRUE(selection.selected() == kSecondary);
   layout.mutable_video_track(2)->set_media_stream_id("replacement");
-  CHECK(selection.Update(layout) && selection.stream() == "replacement");
+  ASSERT_TRUE(selection.Update(layout) && selection.stream() == "replacement");
   layout.mutable_video_track()->RemoveLast();  // Selected monitor unplugged.
-  CHECK(selection.Update(layout) && selection.selected() == 0);
+  ASSERT_TRUE(selection.Update(layout) && selection.selected() == 0);
   layout.Clear();
-  CHECK(selection.Update(layout) && !selection.selected() && selection.stream().empty());
+  ASSERT_TRUE(selection.Update(layout) && !selection.selected() &&
+              selection.stream().empty());
   auto* only = layout.add_video_track();
   only->set_screen_id(7);
   only->set_media_stream_id("only");
-  CHECK(selection.Update(layout) && selection.selected() == 7);
-  std::puts("PASS primary, secondary click coordinates, layout refresh, stream replacement and unplug");
+  ASSERT_TRUE(selection.Update(layout) && selection.selected() == 7);
 }

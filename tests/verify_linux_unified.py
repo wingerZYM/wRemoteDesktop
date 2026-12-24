@@ -1,5 +1,6 @@
 """Check the unified Linux client and real local consent on an isolated Xvfb."""
 import argparse
+import json
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -76,10 +77,23 @@ def request(host, host_pid, viewer, binary, code):
     return dialog, viewer_pid
 
 
-def verify(binaries, peer, directory, signaling):
+def settings_window(root):
+    menu = control(root, Atspi.Role.MENU_BAR).get_child_at_index(0)
+    assert menu.do_action(0)
+    command = menu.get_child_at_index(0)
+    assert "Settings" in command.get_name() and command.do_action(0)
+    return wait(lambda: window_for_pid(root.get_process_id(), "设置"), "Settings did not open")
+
+
+def verify(binaries, peer, directory, signaling, preferences=False, legacy_side=None):
     binary, other = binaries / "wRemoteDesktop", peer / "wRemoteDesktop"
-    assert subprocess.check_output([binary, "--version"], text=True).strip() == (
-        "wRemoteDesktop " + product_version())
+    # The two launchers exchange roles during this test.
+    current = product_version()
+    for side, executable in (("first", binary), ("second", other)):
+        expected = "2.3.8" if legacy_side == side else current
+        actual = subprocess.check_output([executable, "--version"], text=True, timeout=5).strip()
+        if actual != "wRemoteDesktop " + expected:
+            raise ValueError(f"Expected {side} launcher version {expected}, got {actual}")
     for invalid in (["--desktop-session"], ["--role=invalid"],
                     ["--host-session", "--viewer-session"],
                     ["--role=host", "--first-frame"]):
@@ -126,20 +140,56 @@ def verify(binaries, peer, directory, signaling):
         assert post(profile, "/assist/claim", code)[0] == 404
         print("PASS viewer cancellation while waiting for local consent", flush=True)
 
+        # A preference saved by one baseline is the next Host's default.
+        if preferences:
+            path = directory / "wRD" / "settings.json"
+            editor = settings_window(a)
+            reminder = control(editor, Atspi.Role.COMBO_BOX, "继续共享提醒")
+            assert reminder.select_child(0)
+            click(editor, "保存")
+            wait(lambda: path.exists() and json.loads(path.read_text())["host"]["reminderMinutes"] == 15,
+                 "Reminder was not saved")
+            original = path.read_bytes()
+            editor = settings_window(b)
+            assert control(editor, Atspi.Role.COMBO_BOX, "继续共享提醒").select_child(2)
+            save = control(editor, Atspi.Role.PUSH_BUTTON, "保存")
+            assert save.get_state_set().contains(Atspi.StateType.SENSITIVE)
+
         # Reverse roles using the same two launcher processes.
         code, host_pid = get_code(b, other)
         dialog, viewer_pid = request(b, host_pid, a, binary, code)
+        if preferences:
+            once = control(dialog, Atspi.Role.COMBO_BOX)
+            assert once.get_name() == "15 分钟", once.get_name()
+            assert once.select_child(1)
+            assert once.get_name() == "30 分钟"
         click(dialog, "允许共享")
         wait(lambda: any(re.fullmatch(r"已显示远程桌面 [1-9]\d*x[1-9]\d*", n.get_name() or "")
                          for n in descendants(a)), "No desktop frame", 35)
         status(b, "本机正在共享")
         audio = control(b, Atspi.Role.CHECK_BOX, "共享此电脑的声音")
         assert audio and not audio.get_state_set().contains(Atspi.StateType.CHECKED)
+        if preferences:
+            wait(lambda: not save.get_state_set().contains(Atspi.StateType.SENSITIVE),
+                 "An open preferences window remained writable during sharing")
+            assert path.read_bytes() == original
         click(a, "断开连接")
         home(a)
         home(b)
         assert not any(Path(f"/proc/{pid}").exists() for pid in [host_pid, viewer_pid])
         assert post(profile, "/assist/claim", code)[0] == 404
+        if preferences:
+            wait(lambda: save.get_state_set().contains(Atspi.StateType.SENSITIVE),
+                 "Draft did not become editable after disconnect")
+            click(editor, "取消")
+            assert path.read_bytes() == original
+            code, host_pid = get_code(b, other)
+            dialog, _ = request(b, host_pid, a, binary, code)
+            assert control(dialog, Atspi.Role.COMBO_BOX).get_name() == "15 分钟"
+            click(dialog, "取消")
+            home(a)
+            home(b)
+            print("PASS shared preferences, write lock, no auto-save and one-time interval", flush=True)
         print("PASS reversed roles, approval, decoded frame, sound off, child cleanup", flush=True)
 
 
@@ -148,8 +198,13 @@ if __name__ == "__main__":
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--peer-bin", type=Path)
     parser.add_argument("--signaling-bin", type=Path, help="Directory with the test wRDSignaling")
+    parser.add_argument("--preferences", action="store_true", help="Exercise 2.3.9 settings on both peers")
+    parser.add_argument("--legacy-side", choices=("first", "second"),
+                        help="Expect 2.3.8 in --bin (first) or --peer-bin (second)")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.legacy_side and (not args.peer_bin or args.preferences):
+        parser.error("--legacy-side requires --peer-bin and cannot exercise 2.3.9 preferences")
     if not args.isolated:
         # The share prompt must only be exercised on this private virtual desktop.
         os.execvp("xvfb-run", ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24 -nolisten tcp",
@@ -159,4 +214,4 @@ if __name__ == "__main__":
                           GDK_BACKEND="x11", XDG_SESSION_TYPE="x11")
         Atspi.init()
         verify(args.bin.resolve(), (args.peer_bin or args.bin).resolve(), Path(temp),
-               (args.signaling_bin or args.bin).resolve())
+               (args.signaling_bin or args.bin).resolve(), args.preferences, args.legacy_side)

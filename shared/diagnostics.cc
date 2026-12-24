@@ -17,6 +17,7 @@
 #include "base/system/sys_info.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "remote_desktop/shared/adaptive_video.h"
 #include "remote_desktop/shared/video_feedback.h"
 #include "remote_desktop/shared/video_measurements.h"
 #include "third_party/zlib/google/zip.h"
@@ -89,6 +90,7 @@ constexpr std::string_view kEvents[] = {"STARTING",
                                         "VIDEO_ENCODER_FALLBACK",
                                         "VIDEO_DECODER",
                                         "VIDEO_DECODER_FALLBACK",
+                                        "ICE_RESOLVED",
                                         "ICE_SELECTED",
                                         "REVOKED"};
 constexpr std::string_view kBackends[] = {"libaom",
@@ -147,17 +149,37 @@ struct Sample {
   int receive = 0, paint = 0, encode = 0;
   size_t bytes = 0;
 };
+// The last change can be the capture *after* the source stopped. Keep its
+// predecessor too. Neither capture edge is a timestamp from the source.
+struct SourceTiming {
+  int64_t previous_ms = 0;
+  int64_t changed_ms = 0;
+  int64_t quiet_ms = 0;
+  int64_t last_ms = 0;
+};
+constexpr int kMaxCaptureGapMs = 250;
+
 struct Store {
   base::Lock lock;
   Snapshot view;
   std::deque<Sample> samples;
   base::TimeTicks began;
   base::TimeTicks peer_reported;
+  uint32_t ice_generation = 0;
   uint64_t painted = 0;
   bool has_painted = false;
   bool imported = false;
   bool has_bytes = false;
   EncodedTotals encoded;
+  // Never block capture on formatting the diagnostics snapshot.
+  base::Lock capture_lock;
+  SourceTiming source;
+  struct StopInput {
+    int64_t arm_ms;
+    int64_t input_ms;
+    SourceTiming source;
+  };
+  std::optional<StopInput> stop_input;
   unsigned sender_count = 0;
   unsigned sender_failures = 0;
 };
@@ -167,8 +189,10 @@ Store& Get() {
 }
 void EventLocked(Store& s, std::string_view name) {
   const double now = Now();
-  // Repeated backend/route messages must not evict useful lifecycle history.
-  if (!s.view.events.empty() && s.view.events.back().name == name &&
+  // Keep every pair selection, even when ICE switches twice in a second.
+  // Continue coalescing repeated backend and lifecycle notifications.
+  if (name != "ICE_SELECTED" && !s.view.events.empty() &&
+      s.view.events.back().name == name &&
       now - s.view.events.back().unix_ms < 1000) {
     return;
   }
@@ -185,9 +209,17 @@ bool Numeric(std::string_view value, double max = 1e9) {
          std::isfinite(n) && n >= 0 && n <= max;
 }
 constexpr std::string_view kVideoDeltas[] = {
-    "sample_ms",     "encoded_bytes", "encoded_frames", "key_frames",
-    "primary_bytes", "retry_bytes",   "nack_delta",     "pli_delta",
-    "available_bps", "pair_rtt_ms"};
+    "encoder_inputs",      "encoder_changes",   "extrapolated_frames",
+    "sample_ms",          "encoded_bytes",     "encoded_frames",
+    "key_frames",         "primary_bytes",     "retry_bytes",
+    "nack_delta",         "pli_delta",         "available_bps",
+    "pair_rtt_ms",        "h264_stop_arm_ms",  "h264_stop_input_ms",
+    "source_previous_ms", "source_changed_ms", "source_quiet_ms",
+    "rtp_packets_sent",   "rtp_send_delay_us",
+    "h264_progress_key_bytes", "h264_reported_queue_bytes",
+    "h264_input_queue_bytes", "h264_progress_age_ms", "h264_progress_candidate",
+    "h264_history_key_bytes", "h264_qp46_bytes", "h264_history_used",
+    "h264_first_delta_bytes", "h264_first_delta_qp"};
 constexpr std::string_view kFeedbackNumbers[] = {
     "feedback_sequence", "feedback_stream",   "feedback_ms",
     "visible",           "quality",           "complete_frames",
@@ -197,11 +229,30 @@ constexpr std::string_view kFeedbackNumbers[] = {
     "render_path",       "target_fps",        "scale_percent",
     "host_capture_us",   "host_scale_us",     "host_encode_us",
     "host_encoded_fps"};
-constexpr std::string_view kAdaptationNumbers[] = {
-    "adaptive_write", "adaptive_epoch", "hard_bps",       "proposed_bps",
-    "applied_bps",    "applied_ok",     "baseline_ms",    "excess_ms",
-    "retry_permille", "moving",         "refined_frames", "encoder_moving",
-    "capture_moving", "initial_bps"};
+constexpr std::string_view kAdaptationNumbers[] = {"adaptive_write",
+                                                   "adaptive_epoch",
+                                                   "hard_bps",
+                                                   "proposed_bps",
+                                                   "applied_bps",
+                                                   "applied_ok",
+                                                   "baseline_ms",
+                                                   "excess_ms",
+                                                   "retry_permille",
+                                                   "moving",
+                                                   "refined_frames",
+                                                   "encoder_moving",
+                                                   "capture_moving",
+                                                   "initial_bps",
+                                                   "h264_refine_allowed",
+                                                   "h264_refine_skipped",
+                                                   "h264_refine_sent",
+                                                   "h264_refine_rejected",
+                                                   "h264_refine_bytes",
+                                                   "h264_budget_skipped",
+                                                   "h264_budget_limited",
+                                                   "h264_recheck_requested",
+                                                   "h264_recheck_polled",
+                                                   "h264_recheck_allowed"};
 constexpr std::string_view kVideoNumbers[] = {
     "limit_bps",     "start_bps",    "limit_ok",        "sender_limit_bps",
     "sender_ok",     "sender_count", "sender_failures", "route_epoch",
@@ -282,6 +333,15 @@ bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
   if (peer) {
     return false;
   }
+  if (key == "ice_generation") {
+    unsigned generation;
+    return base::StringToUint(value, &generation) && generation > 0;
+  }
+  if (key == "ice_local" || key == "ice_remote" ||
+      key == "ice_resolved_remote") {
+    return value == "host" || value == "srflx" || value == "relay" ||
+           (key != "ice_resolved_remote" && value == "prflx");
+  }
   if (key == "route") {
     return value == "relay" || value == "direct";
   }
@@ -320,6 +380,8 @@ void ClearInterval(Store& s) {
 
 void ResetEncoder(Store& s) {
   s.encoded = {.generation = s.encoded.generation + 1};
+  s.stop_input.reset();
+  ResetSourceTiming();
   s.samples.clear();
   s.has_bytes = false;
   s.began = base::TimeTicks::Now();
@@ -389,6 +451,7 @@ void SetRole(bool host) {
 void Begin(bool host) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
+  s.ice_generation = 0;
   s.view = {};
   s.view.host = host;
   s.view.has_session = true;
@@ -396,6 +459,8 @@ void Begin(bool host) {
   s.began = base::TimeTicks::Now();
   s.peer_reported = {};
   s.encoded = {.generation = s.encoded.generation + 1};
+  s.stop_input.reset();
+  ResetSourceTiming();
   s.samples.clear();
   s.imported = false;
   s.sender_count = s.sender_failures = 0;
@@ -430,17 +495,35 @@ void Observe(std::string_view line) {
     return;
   }
   const auto name = tokens[0];
-  EventLocked(s, name);
-  if (!name.starts_with("VIDEO_") && name != "ICE_SELECTED" &&
-      !name.starts_with("AUDIO_") && name != "REVOKED") {
-    s.view.fields["state"] = std::string(name);
-  }
   std::map<std::string, std::string> values;
   for (auto token : tokens) {
     size_t eq = token.find('=');
     if (eq != std::string_view::npos) {
       values.emplace(token.substr(0, eq), token.substr(eq + 1));
     }
+  }
+  if (name == "ICE_RESOLVED") {
+    auto& fields = s.view.fields;
+    if (!s.ice_generation ||
+        values["generation"] != base::NumberToString(s.ice_generation) ||
+        !fields.contains("ice_remote") || fields.at("ice_remote") != "prflx" ||
+        fields.contains("ice_resolved_remote") ||
+        !FieldAllowed("ice_resolved_remote", values["remote"], false)) {
+      return;
+    }
+    // A metadata correction is not a new pair. Preserve the original
+    // candidate and the active frame window, including the last serial.
+    fields["ice_resolved_remote"] = values["remote"];
+    if (values["remote"] == "relay") {
+      fields["route"] = "relay";
+    }
+    EventLocked(s, name);
+    return;
+  }
+  EventLocked(s, name);
+  if (!name.starts_with("VIDEO_") && name != "ICE_SELECTED" &&
+      !name.starts_with("AUDIO_") && name != "REVOKED") {
+    s.view.fields["state"] = std::string(name);
   }
   if (name == "VIDEO_LIMIT" || name == "VIDEO_SENDER_LIMIT") {
     unsigned maximum;
@@ -488,10 +571,18 @@ void Observe(std::string_view line) {
   }
   if (name == "ICE_SELECTED") {
     ClearInterval(s);
-    if ((values["local"] == "host" || values["local"] == "srflx" ||
-         values["local"] == "relay" || values["local"] == "prflx") &&
-        (values["remote"] == "host" || values["remote"] == "srflx" ||
-         values["remote"] == "relay" || values["remote"] == "prflx")) {
+    if (FieldAllowed("ice_local", values["local"], false) &&
+        FieldAllowed("ice_remote", values["remote"], false)) {
+      s.view.fields["ice_generation"] = base::NumberToString(++s.ice_generation);
+      s.view.fields["ice_local"] = values["local"];
+      s.view.fields["ice_remote"] = values["remote"];
+      s.view.fields.erase("ice_resolved_remote");
+      if (!s.view.host) {
+        // Keep the last serial so repainting the old texture cannot count
+        // as the first new frame after ICE selects a different pair.
+        s.samples.clear();
+        s.has_bytes = false;
+      }
       s.view.fields["route"] =
           values["local"] == "relay" || values["remote"] == "relay" ? "relay"
                                                                     : "direct";
@@ -688,8 +779,42 @@ EncodedTotals ReadEncodedTotals() {
   return s.encoded;
 }
 
+void ResetSourceTiming() {
+  auto& s = Get();
+  base::AutoLock lock(s.capture_lock);
+  s.source = {};
+}
+
+void SourceCapture(int64_t capture_ms, bool changed) {
+  auto& s = Get();
+  base::AutoLock lock(s.capture_lock);
+  auto& t = s.source;
+  if (capture_ms <= t.last_ms || capture_ms - t.last_ms > kMaxCaptureGapMs) {
+    t = {};
+  }
+  if (changed) {
+    t.previous_ms = t.last_ms;
+    t.changed_ms = capture_ms;
+    t.quiet_ms = 0;
+  } else if (t.changed_ms && !t.quiet_ms) {
+    t.quiet_ms = capture_ms;
+  }
+  t.last_ms = capture_ms;
+}
+
+void H264StopInput(int64_t arm_ms, int64_t input_ms) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.host && s.view.has_session && !s.view.ended) {
+    base::AutoLock capture_lock(s.capture_lock);
+    s.stop_input = Store::StopInput{arm_ms, input_ms, s.source};
+  }
+}
+
 std::string RecordVideoInterval(const VideoReading& reading,
-                                const std::optional<VideoInterval>& interval) {
+                                const std::optional<VideoInterval>& interval,
+                                base::TimeTicks sampler_start,
+                                const H264Observation::Sample& shadow) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
   if (!s.view.host || !s.view.has_session || s.view.ended ||
@@ -698,9 +823,58 @@ std::string RecordVideoInterval(const VideoReading& reading,
   ClearInterval(s);
   auto& fields = s.view.fields;
   fields["elapsed_ms"] = base::NumberToString(reading.time_ms);
+  // Emit the pair only once and only relative to the stats sampler. A new
+  // input can race the report and belongs to a later interval in that case.
+  const auto start_ms = sampler_start.since_origin().InMilliseconds();
+  if (s.stop_input && s.stop_input->input_ms - start_ms <= reading.time_ms) {
+    const auto [arm, input, source] = *s.stop_input;
+    s.stop_input.reset();
+    if (!sampler_start.is_null() && arm >= start_ms && input >= arm &&
+        input - arm < kStopKeyLifetimeMs) {
+      fields["h264_stop_arm_ms"] = base::NumberToString(arm - start_ms);
+      fields["h264_stop_input_ms"] = base::NumberToString(input - start_ms);
+      // A new change after arming, a stalled stream or old capture history
+      // cannot date this stop. Keep the independent request timing.
+      if (reading.streams.size() == 1 && source.previous_ms > 0 &&
+          source.previous_ms >= start_ms && source.quiet_ms &&
+          source.quiet_ms <= arm && arm - source.changed_ms <= 5000 &&
+          source.last_ms <= input &&
+          input - source.last_ms <= kMaxCaptureGapMs) {
+        fields["source_previous_ms"] =
+            base::NumberToString(source.previous_ms - start_ms);
+        fields["source_changed_ms"] =
+            base::NumberToString(source.changed_ms - start_ms);
+        fields["source_quiet_ms"] =
+            base::NumberToString(source.quiet_ms - start_ms);
+      }
+    }
+  }
+  if (shadow.progress) {
+    const auto& p = *shadow.progress;
+    fields["h264_progress_key_bytes"] = base::NumberToString(p.key_bytes);
+    fields["h264_reported_queue_bytes"] = base::NumberToString(p.reported_queue);
+    fields["h264_input_queue_bytes"] = base::NumberToString(p.input_queue);
+    fields["h264_progress_age_ms"] = base::NumberToString(p.age_ms);
+    fields["h264_progress_candidate"] = p.candidate ? "1" : "0";
+  }
+  if (shadow.estimate) {
+    const auto& e = *shadow.estimate;
+    fields["h264_history_key_bytes"] = base::NumberToString(e.key_bytes);
+    fields["h264_qp46_bytes"] = base::NumberToString(e.qp46_bytes);
+    fields["h264_history_used"] = e.history ? "1" : "0";
+    if (e.actual_bytes) {
+      fields["h264_first_delta_bytes"] = base::NumberToString(e.actual_bytes);
+      fields["h264_first_delta_qp"] = base::NumberToString(e.actual_qp);
+    }
+  }
   fields["encoder_epoch"] = base::NumberToString(reading.encoded.generation);
   fields["route_epoch"] = base::NumberToString(reading.route);
   fields["streams"] = base::NumberToString(reading.streams.size());
+  // The wrapper counts real inputs separately from timer repeats, even
+  // without adaptive feedback. Difference only within a continuous epoch.
+  fields["encoder_inputs"] = base::NumberToString(video_input_frames.load());
+  fields["encoder_changes"] = base::NumberToString(video_motion_frames.load());
+  fields["extrapolated_frames"] = base::NumberToString(extrapolated_frames.load());
   if (interval) {
     fields["sample_ms"] = base::NumberToString(interval->duration_ms);
     fields["encoded_bytes"] = base::NumberToString(interval->encoded_bytes);
@@ -708,6 +882,12 @@ std::string RecordVideoInterval(const VideoReading& reading,
     fields["key_frames"] = base::NumberToString(interval->keys);
     fields["primary_bytes"] = base::NumberToString(interval->primary_bytes);
     fields["retry_bytes"] = base::NumberToString(interval->retry_bytes);
+    if (interval->timing) {
+      fields["rtp_packets_sent"] =
+          base::NumberToString(interval->timing->packets);
+      fields["rtp_send_delay_us"] =
+          base::NumberToString(interval->timing->delay_us);
+    }
     fields["nack_delta"] = base::NumberToString(interval->nack);
     fields["pli_delta"] = base::NumberToString(interval->pli);
   }
@@ -753,6 +933,8 @@ void EncodedFrame(size_t bytes,
 void ClearAdaptation() {
   auto& s = Get();
   base::AutoLock lock(s.lock);
+  s.stop_input.reset();
+  ResetSourceTiming();
   for (auto key : kAdaptationNumbers) {
     s.view.fields.erase(std::string(key));
   }
@@ -761,6 +943,7 @@ void ClearAdaptation() {
 }
 
 void ClearFeedback() {
+  ResetSourceTiming();
   auto& s = Get();
   base::AutoLock lock(s.lock);
   for (auto key : kFeedbackNumbers) {
@@ -835,6 +1018,16 @@ void Adaptation(std::string_view reason,
   f["encoder_moving"] = base::NumberToString(int(encoder_moving));
   f["capture_moving"] = base::NumberToString(int(capture_moving));
   f["refined_frames"] = base::NumberToString(refined);
+  f["h264_refine_allowed"] = allow_h264_refinement.load() ? "1" : "0";
+  f["h264_refine_skipped"] = base::NumberToString(h264_refine_skipped.load());
+  f["h264_refine_sent"] = base::NumberToString(h264_refine_sent.load());
+  f["h264_refine_bytes"] = base::NumberToString(h264_refine_bytes.load());
+  f["h264_budget_skipped"] = base::NumberToString(h264_budget_skipped.load());
+  f["h264_budget_limited"] = base::NumberToString(h264_budget_limited.load());
+  f["h264_recheck_requested"] = base::NumberToString(h264_recheck_requested.load());
+  f["h264_recheck_polled"] = base::NumberToString(h264_recheck_polled.load());
+  f["h264_recheck_allowed"] = base::NumberToString(h264_recheck_allowed.load());
+  f["h264_refine_rejected"] = base::NumberToString(h264_refine_rejected.load());
 }
 
 void VideoTiming(int bytes, double rtt, double capture, double encode) {

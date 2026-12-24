@@ -14,7 +14,8 @@ enum class Command {
   kHelp,
   kFeedback,
   kAbout,
-  kExit
+  kExit,
+  kPreferences
 };
 std::string PageTitle(Page page);
 std::string AboutVersion();

@@ -1,0 +1,2 @@
+#include <windows.h>
+#include "remote_desktop/host/win/sharing_dialog.rc"

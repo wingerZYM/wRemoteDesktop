@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from verify_linux_shell import Atspi, conversation_text, descendants, wait, window
+from verify_linux_shell import Atspi, GLib, conversation_text, descendants, wait, window
 from linux_file_picker import chooser
 
 
@@ -104,10 +104,14 @@ def pick_file(viewer, keys, title, path, sending):
         keys.key('Control_L', 'l')
 
     def path_edit():
-        return next(
-            (n for n in descendants(picker) if n.get_state_set().contains(Atspi.StateType.EDITABLE)
-             and n.get_state_set().contains(Atspi.StateType.SHOWING) and (
-                 not sending or n.get_state_set().contains(Atspi.StateType.FOCUSED))), None)
+        # Ctrl+L replaces the file list while AT-SPI is walking its children.
+        try:
+            return next((n for n in descendants(picker)
+                         if n.get_state_set().contains(Atspi.StateType.EDITABLE)
+                         and n.get_state_set().contains(Atspi.StateType.SHOWING)
+                         and (not sending or n.get_state_set().contains(Atspi.StateType.FOCUSED))), None)
+        except GLib.Error:
+            return None
 
     entry = wait(path_edit, 'No chooser location entry')
     entry.grab_focus()
@@ -197,7 +201,28 @@ def main(binary, profile, *, monitor=False):
         for line in sys.stdin.buffer:
             req = json.loads(line)
             op = req['op']
-            if op == 'canvas_key':
+            if monitor and op in ('disconnect', 'wait_exit'):
+                # Reap the actual Viewer before acknowledging. In particular,
+                # closing the wrapper's stdin would otherwise terminate a live peer.
+                if op == 'disconnect':
+                    activate('断开连接')
+                if viewer.wait(timeout=20) != 0:
+                    raise RuntimeError("Viewer exited abnormally")
+            elif monitor and op == 'file_button':
+                open_panel()
+                button = wait(lambda: find(lambda n: n.get_role() == Atspi.Role.PUSH_BUTTON
+                                            and n.get_name() == "发送文件…"), "Missing file action")
+                assert button.get_state_set().contains(Atspi.StateType.SENSITIVE) == req['enabled']
+                if req.get('try_disabled'):
+                    assert not req['enabled']
+                    button.do_action(0)
+                    time.sleep(.4)
+                    assert not chooser(viewer, '选择要发送的单个文件')
+                    assert not history_has('选择文件中')
+            elif monitor and op == 'withdraw':
+                activate('取消传输')
+                wait(lambda: history_has('已取消'), 'Viewer did not withdraw the file')
+            elif op == 'canvas_key':
                 keys.focus(title)
                 keys.key('F8')
             elif op == 'panel_key':

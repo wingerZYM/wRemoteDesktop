@@ -30,7 +30,7 @@ python3 remote_desktop/tools/build.py --src-root . \
 
 - 需要为交叉 Apple 工具链提供额外 GN 参数时，追加 `--mac-toolchain-args /path/to/mac-toolchain.gn`。Linux 交叉构建使用 `use_system_xcode=false`。
 - GStreamer 头文件位于自备 SDK 时，可追加 `--gstreamer-include-dir /path/to/include/gstreamer-1.0`。该参数只适用于包含 `linux-x64` 的构建。
-- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-2.3.8-138-linux-x64.tar.gz`。统一客户端和独立信令服务共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
+- 默认归档目录为 `remote_desktop/out/dist/`，可用 `--dist-dir` 指定。文件名包含产品版本、Chromium 主版本和目标，例如 `wRD-2.3.9-138-linux-x64.tar.gz`。统一客户端和独立信令服务共用 [VERSION](../VERSION)，均可用 `--version` 查询产品版本。
 
 macOS 打包会对整个 `.app` 做 ad-hoc 签名，任一签名失败即停止本批归档。在 Mac 上解压后可验证签名并检查版本。面向普通用户分发时，另行完成 Developer ID 签名和公证。
 

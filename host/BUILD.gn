@@ -2,7 +2,11 @@ assert(is_win, "The native Host session backend is wired on Windows.")
 
 action("prepare_continue_prompt") {
   script = "prepare_continue.py"
-  inputs = [ "//remoting/host/continue_window_win.cc" ]
+  inputs = [
+    "//remoting/host/continue_window_win.cc",
+    "//remoting/host/continue_window.h",
+    "//remoting/host/continue_window.cc",
+  ]
   outputs = [ "$target_gen_dir/continue_prompt.cc" ]
   args = rebase_path(inputs + outputs, root_build_dir)
 }
@@ -92,6 +96,8 @@ source_set("host_core") {
     "host_context.h",
     "host_platform.h",
     "win/host_dialog.h",
+    "win/sharing_bar.cc",
+    "win/sharing_bar.h",
     "win/host_platform.cc",
   ]
   deps = [

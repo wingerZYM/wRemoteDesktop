@@ -247,22 +247,15 @@ group("remote_desktop") {
 group("tests") {
   testonly = true
   deps = [
-    "//remote_desktop/tests:adaptive_video_test",
-    "//remote_desktop/tests:diagnostics_test",
-    "//remote_desktop/tests:video_feedback_test",
-    "//remote_desktop/tests:desktop_core_test",
-    "//remote_desktop/tests:video_rate_replay_test",
-    "//remote_desktop/tests:host_launcher_test",
-    "//remote_desktop/tests:viewer_launcher_test",
+    "//remote_desktop/tests:wrd_unittests",
+    "//remote_desktop/tests:upload_peer_test",
   ]
   if (is_mac || is_linux) {
-    deps += [
-      "//remote_desktop/tests:mac_launch_options_test",
-      "//remote_desktop/tests:posix_audio_device_test",
-    ]
+    deps += [ "//remote_desktop/tests:posix_audio_device_test" ]
   }
   if (is_mac) {
     deps += [
+      "//remote_desktop/tests:mac_support_test",
       "//remote_desktop/tests:mac_conversation_panel_test",
       "//remote_desktop/tests:mac_host_clipboard_test",
       "//remote_desktop/tests:mac_host_launcher_test",
@@ -273,9 +266,6 @@ group("tests") {
       "//remote_desktop/tests:mac_viewer_paint_test",
     ]
   }
-  if (is_linux) {
-    deps += [ "//remote_desktop/tests:host_video_test" ]
-  }
   if (is_linux && wrd_linux_hardware_encoding) {
     deps += [ "//remote_desktop/tests:linux_host_codec_test" ]
   }
@@ -285,41 +275,25 @@ group("tests") {
   if (is_mac || is_win) {
     deps += [ "//remote_desktop/tests:mac_host_video_test" ]
   }
-  if (is_win || is_linux || is_mac) {
-    deps += [
-      "//remote_desktop/tests:data_channel_test",
-      "//remote_desktop/tests:session_icu_test",
-      "//remote_desktop/tests:upload_peer_test",
-      "//remote_desktop/tests:viewer_display_test",
-    ]
-  }
-  if (is_win || is_linux) {
-    deps += [
-      "//remote_desktop/tests:viewer_display_menu_test",
-      "//remote_desktop/tests:signaling_quota_test",
-    ]
-  }
   if (is_win && wrd_windows_h264) {
     deps += [ "//remote_desktop/tests:windows_h264_test" ]
   }
   if (is_win) {
     deps += [
+      "//remote_desktop/tests:viewer_display_menu_test",
       "//remote_desktop/tests:viewer_feedback_test",
       "//remote_desktop/tests:viewer_paint_test",
       "//remote_desktop/tests:win_clipboard_test",
+      "//remote_desktop/tests:win_settings_test",
       "//remote_desktop/tests:win_upload_test",
       "//remote_desktop/tests:win_host_timeout_fixture",
       "//remote_desktop/tests:win_viewer_launcher_fixture",
     ]
   } else if (is_linux) {
     deps += [
-      "//remote_desktop/tests:gtk_upload_dialog_test",
-      "//remote_desktop/tests:gtk_sharing_language_test",
+      "//remote_desktop/tests:wrd_ui_tests",
       "//remote_desktop/tests:turn_socket_probe",
-      "//remote_desktop/tests:gtk_viewer_input_test",
-      "//remote_desktop/tests:wayland_input_queue_test",
       "//remote_desktop/tests:gtk_viewer_launcher_fixture",
-      "//remote_desktop/tests:gtk_viewer_paint_test",
     ]
   }
 }

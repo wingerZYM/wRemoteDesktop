@@ -22,23 +22,41 @@ def section(source, start, end, replacement):
 upstream, *headers, output = map(Path, sys.argv[1:])
 source = upstream.read_text(encoding="utf-8")
 if upstream.name == "disconnect_window_win.cc":
-    source = '#include "remote_desktop/app/l10n/language.h"\n#include "remote_desktop/host/win/sharing_resources.h"\n#include "remote_desktop/shared/win/accent_button.h"\n' + source
-    source = replace_once(source, "  bool SetStrings();",
-                          "  remote_desktop::l10n::Language language_ {};\n  bool SetStrings();")
-    source = replace_once(source, "  std::wstring button_text;", """
-  using namespace remote_desktop::l10n;
-  RefreshLanguage();
-  language_ = EffectiveLanguage();
-  SetWindowTextW(hwnd_, Wide(Id::kSharingTitle));
-  SetDlgItemTextW(hwnd_, IDC_WRD_SHARING_HEADING, Wide(Id::kSharingHeading));
-  SetWindowTextW(hwnd_button, Wide(Id::kStopSharing));
-  SetWindowTextW(hwnd_message, Wide(Id::kSharingDetail));
-  std::wstring button_text;""")
+    source = ('#include "remote_desktop/app/l10n/language.h"\n'
+              '#include "remote_desktop/host/win/sharing_bar.h"\n'
+              '#include "remote_desktop/host/win/sharing_resources.h"\n'
+              '#include "remote_desktop/shared/win/accent_button.h"\n' + source)
+    source = replace_once(source, "  bool SetStrings();", """  bool expanded_ = false;
+  remote_desktop::l10n::Language language_ {};
+  bool SetStrings();""")
+    # Preserve the native move control, hotkey, stop command and placement.
+    # The indicator does not show a remote identity or use upstream text sizing.
+    source = section(source, '// Maximum length of "Your desktop', 'constexpr wchar_t kShellTrayWindowName', '')
+    source = section(source, '// Margin between dialog controls', '// The amount of time to wait', '')
+    source = section(source, '// Returns the text for the given dialog', 'DisconnectWindowWin::DisconnectWindowWin()', '')
+    source = section(source, "  std::wstring button_text;", "\n}\n\n}  // namespace\n\n// static",
+                     """  remote_desktop::l10n::RefreshLanguage();
+  language_ = remote_desktop::l10n::EffectiveLanguage();
+  return remote_desktop::LayoutSharingBar(hwnd_, expanded_, 0, GetDpiForWindow(hwnd_));""")
     source = replace_once(source, "  if (!SetStrings()) {",
                           "  SetTimer(hwnd_, 9101, 750, nullptr);\n  if (!SetStrings()) {")
+    source = replace_once(source, "        case IDC_DISCONNECT:", """        case IDC_WRD_SHARING_DETAILS:
+          if (HIWORD(wparam) == BN_CLICKED) {
+            expanded_ = !expanded_;
+            if (SetStrings()) SetDialogPosition();
+          }
+          return TRUE;
+        case IDC_DISCONNECT:""")
     source = replace_once(source, "  switch (message) {", """  switch (message) {
     case WM_NOTIFY:
       return remote_desktop::DrawAccentButton(hwnd, lparam, IDC_DISCONNECT, true);
+    case WM_DPICHANGED:
+      // Let the dialog manager scale the fonts before measuring them again.
+      PostMessageW(hwnd, WM_APP + 91, 0, 0);
+      return FALSE;
+    case WM_APP + 91:
+      if (SetStrings()) SetDialogPosition();
+      return TRUE;
     case WM_TIMER:
       if (wparam != 9101) return FALSE;
       remote_desktop::l10n::RefreshLanguage();
@@ -46,27 +64,23 @@ if upstream.name == "disconnect_window_win.cc":
         SetDialogPosition();
       return TRUE;
 """)
-    # The detail line is laid out by Chromium (including the move button on
-    # 157). Size the heading too, then leave room for both rows.
-    marker = "  button_rect.right = button_rect.left + control_width + margin * 2;"
-    source = replace_once(source, marker, """  HWND heading = GetDlgItem(hwnd_, IDC_WRD_SHARING_HEADING);
-  RECT heading_rect;
-  LONG heading_width;
-  if (!heading || !GetControlRect(heading, &heading_rect) ||
-      !GetControlTextWidth(heading, Wide(Id::kSharingHeading), &heading_width) ||
-      !SetWindowPos(heading, nullptr, heading_rect.left, heading_rect.top,
-                    heading_width, heading_rect.bottom - heading_rect.top,
-                    SWP_NOZORDER)) {
-    return false;
-  }
-  button_rect.left = std::max(button_rect.left,
-                              heading_rect.left + heading_width + margin);
-""" + marker)
-    source = "#include <algorithm>\n" + source
+    source = replace_once(source, "    case WM_DISPLAYCHANGE:",
+                          "    case WM_DISPLAYCHANGE:\n      SetStrings();")
+    source = replace_once(source, "CreatePen(PS_SOLID, 5, RGB(0.13 * 255, 0.69 * 255, 0.11 * 255))",
+                          "CreatePen(PS_SOLID, 3, RGB(12, 125, 109))")
 elif upstream.suffix == ".cc":
     source = '#include "remote_desktop/host/linux/sharing_ui.h"\n' + source
     source = section(source, '  // Extract the user name from the JID.', '  gtk_window_present(window);',
                      "")
+    source = replace_once(source, 'GTK_ALIGNMENT(align), 8, 8, 24, 12',
+                          'GTK_ALIGNMENT(align), 5, 5, 22, 8')
+    source = replace_once(source, 'cairo_set_line_width(cairo_context, 6);',
+                          'cairo_set_line_width(cairo_context, 4);')
+    # The first draw can precede configure-event, particularly without a
+    # window manager. Paint the full allocation even on that first frame.
+    source = replace_once(source, "DrawBackground(cr, current_width_, current_height_);",
+                          "DrawBackground(cr, gtk_widget_get_allocated_width(widget),\n"
+                          "                 gtk_widget_get_allocated_height(widget));")
     # Size and brand the controls before GTK realizes or maps the window.
     marker = "  // Override any theme setting for the text color"
     source = replace_once(source, marker,
@@ -75,6 +89,7 @@ elif upstream.suffix == ".cc":
 else:
     # ld64 -ObjC also loads the stock Objective-C classes from libcommon.
     # Give the adapted controller, view and window their own runtime names.
+    source = replace_once(source, "[path setLineWidth:4]", "[path setLineWidth:2]")
     header, = headers
     source = replace_once(source, '#import "remoting/host/disconnect_window_mac.h"',
                             header.read_text(encoding="utf-8"))

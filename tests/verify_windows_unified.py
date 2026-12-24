@@ -8,7 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from signaling_fixture import broker, post
-from verify_apps import child_pids, click, enter, read_text, support_code, user, value, wait, window
+from verify_apps import (child_pids, click, enter, focused_control, read_text,
+                         support_code, user, value, wait, window)
 from verify_host_disconnect import consent_window
 
 
@@ -16,20 +17,6 @@ def bounds(hwnd):
     rect = win.RECT()
     assert user.GetWindowRect(hwnd, ctypes.byref(rect))
     return rect.left, rect.top, rect.right, rect.bottom
-
-
-def focused_button(dialog):
-    class GuiThreadInfo(ctypes.Structure):
-        _fields_ = [("size", win.DWORD), ("flags", win.DWORD),
-                    ("active", win.HWND), ("focus", win.HWND), ("capture", win.HWND),
-                    ("menu", win.HWND), ("move", win.HWND), ("caret", win.HWND),
-                    ("caret_rect", win.RECT)]
-
-    info = GuiThreadInfo()
-    info.size = ctypes.sizeof(info)
-    thread = user.GetWindowThreadProcessId(dialog, None)
-    user.GetGUIThreadInfo.argtypes = [win.DWORD, ctypes.POINTER(GuiThreadInfo)]
-    return info.focus if user.GetGUIThreadInfo(thread, ctypes.byref(info)) else None
 
 
 def close(process):
@@ -96,7 +83,7 @@ def check(binary, profile):
         # TaskDialog's configured default is IDNO. Decline in this test.
         assert read_text(prompt) in ("远程协助 · 共享请求", "Remote Assistance · Sharing request")
         def cancel_has_focus():
-            focused = focused_button(prompt)
+            focused = focused_control(prompt)
             return focused and read_text(focused).replace("&", "") in ("取消", "Cancel")
         wait(cancel_has_focus, "Cancel did not receive initial focus", 4)
         user.PostMessageW(prompt, 0x0400 + 102, 7, 0)

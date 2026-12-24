@@ -6,6 +6,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "remote_desktop/app/settings/preferences.h"
 
 namespace remote_desktop {
 namespace {
@@ -16,13 +17,16 @@ class GtkTextClipboard final : public TextClipboard {
       : on_copy_(std::move(on_copy)),
         clipboard_(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD)),
         owner_(G_OBJECT(g_object_new(G_TYPE_OBJECT, nullptr))) {
-    listener_ = g_signal_connect(clipboard_.get(), "owner-change",
-                                 G_CALLBACK(OwnerChanged), this);
+    if (prefs::Session().send_text()) {
+      listener_ = g_signal_connect(clipboard_.get(), "owner-change",
+                                   G_CALLBACK(OwnerChanged), this);
+    }
   }
 
   ~GtkTextClipboard() override {
     reads_.InvalidateWeakPtrs();
-    g_signal_handler_disconnect(clipboard_, listener_);
+    if (listener_)
+      g_signal_handler_disconnect(clipboard_, listener_);
     if (gtk_clipboard_get_owner(clipboard_) == owner_) {
       gtk_clipboard_store(clipboard_);
     }
@@ -70,7 +74,7 @@ class GtkTextClipboard final : public TextClipboard {
   OnCopy on_copy_;
   raw_ptr<GtkClipboard> clipboard_;
   raw_ptr<GObject> owner_;
-  gulong listener_;
+  gulong listener_ = 0;
   base::WeakPtrFactory<GtkTextClipboard> reads_{this};
 };
 }  // namespace

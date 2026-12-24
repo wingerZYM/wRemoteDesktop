@@ -8,6 +8,7 @@
 @interface WRDConversationPanel : NSObject
 - (instancetype)initWithSendFile:(base::RepeatingClosure)sendFile;
 - (instancetype)initForHostWithSendFile:(base::RepeatingClosure)sendFile;
+@property(nonatomic, weak) NSWindow* viewerWindow;
 - (void)show;
 - (void)close;
 - (void)refreshCanSendFile:(BOOL)canSend;

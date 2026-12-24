@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
 
+#include "testing/gtest/include/gtest/gtest.h"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -77,7 +79,13 @@ void CheckPermissionsButton() {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+void CheckMacFixture();
+
+TEST(MacDesktopTest, HostPermissions) {
+  CheckMacFixture();
+}
+
+int RunMacFixture(int argc, char** argv) {
   @autoreleasepool {
     base::ScopedTempDir profile;
     if (const char* language = std::getenv("WRD_TEST_UI_LANGUAGE")) {

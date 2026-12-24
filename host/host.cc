@@ -4,6 +4,7 @@
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
+#include "remote_desktop/app/settings/preferences.h"
 #include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -183,6 +184,7 @@ class Session final : public extensions::NativeMessageHost::Client {
 };
 }  // namespace
 int RunHost() {
+  prefs::InitializeSession(true);
   diagnostics::Begin(true);
   remoting::HostSettings::Initialize();
   InitializeHostPlatform();

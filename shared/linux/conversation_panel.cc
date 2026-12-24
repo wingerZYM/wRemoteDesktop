@@ -289,7 +289,7 @@ void GtkConversationPanel::Refresh(bool can_send_file) {
       atk_object_set_name(gtk_widget_get_accessible(edit_),
                           l10n::Tr(Id::kChatInput));
     }
-    const bool incoming = next.notices > view_.notices;
+    const bool incoming = next.reveals > view_.reveals;
     RenderHistory(next);
     view_ = std::move(next);
     gtk_widget_set_sensitive(edit_, view_.online);

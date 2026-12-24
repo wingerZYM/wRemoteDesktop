@@ -489,7 +489,7 @@ void ConversationPanel::Refresh(bool can_send_file) {
       SetDlgItemTextW(hwnd_, kSend, l10n::Wide(Id::kSend));
     }
     const bool reveal =
-        next.notices > view_.notices &&
+        next.reveals > view_.reveals &&
         (!visible() || IsIconic(hwnd_) || GetForegroundWindow() != hwnd_);
     RenderHistory(next);
     view_ = std::move(next);
@@ -500,7 +500,15 @@ void ConversationPanel::Refresh(bool can_send_file) {
     EnableWindow(edit_, view_.online);
     EnableWindow(GetDlgItem(hwnd_, kSend), view_.online);
   }
-  if (GetForegroundWindow() == hwnd_ && !IsIconic(hwnd_))
+  // A dismissed prompt can activate a window on a background UI thread.
+  // Pause immediately on WM_ACTIVATE, then reconcile with the actual foreground.
+  // Keep the pause during a transient loss of foreground on the active thread.
+  const HWND foreground = GetForegroundWindow();
+  const bool shown = visible() && !IsIconic(hwnd_);
+  const bool active = shown && foreground == hwnd_;
+  if (host_ && (foreground || !shown || GetActiveWindow() != hwnd_))
+    Editing(active);
+  if (active)
     seen_ = view_.notices;
   EnableWindow(GetDlgItem(hwnd_, kFile), can_send_file && !view_.file_id);
 }

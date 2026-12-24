@@ -2,78 +2,79 @@
 
 #include <utility>
 
-#include "base/check.h"
+#include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
 
 using remote_desktop::ViewerLauncher;
 using remote_desktop::l10n::Id;
 
-void CheckActionsAndReconnect() {
+TEST(ViewerLauncherTest, ActionsAndReconnect) {
   ViewerLauncher launcher;
-  CHECK(launcher.input_enabled());
-  CHECK(!launcher.button_enabled());
-  CHECK(launcher.button_label() == Id::kConnect);
+  ASSERT_TRUE(launcher.input_enabled());
+  ASSERT_TRUE(!launcher.button_enabled());
+  ASSERT_TRUE(launcher.button_label() == Id::kConnect);
   launcher.InputChanged("bad code");
-  CHECK(launcher.message().id == Id::kInvalidTwelveDigits);
-  CHECK(!launcher.Start());
+  ASSERT_TRUE(launcher.message().id == Id::kInvalidTwelveDigits);
+  ASSERT_TRUE(!launcher.Start());
 
   launcher.InputChanged("111111111111");
-  CHECK(launcher.message().id == Id::kReadyToConnect);
+  ASSERT_TRUE(launcher.message().id == Id::kReadyToConnect);
   auto first = launcher.Start().value();
-  CHECK(!launcher.Start());
-  CHECK(!launcher.input_enabled());
-  CHECK(launcher.button_label() == Id::kCancelConnection);
-  CHECK(launcher.OnLine(first, "REQUESTING"));
-  CHECK(!launcher.awaiting_startup(first));
-  CHECK(launcher.OnLine(first, "CONSENT_REQUIRED"));
-  CHECK(launcher.message().id == Id::kAwaitingConsent);
-  CHECK(launcher.Stop());
-  CHECK(!launcher.Stop());
-  CHECK(!launcher.button_enabled());
-  CHECK(launcher.should_force_stop(first));
-  CHECK(!launcher.OnLine(first, "CONNECTED"));
-  CHECK(!launcher.OnLine(first, "UNREACHABLE"));
+  ASSERT_TRUE(!launcher.Start());
+  ASSERT_TRUE(!launcher.input_enabled());
+  ASSERT_TRUE(launcher.button_label() == Id::kCancelConnection);
+  ASSERT_TRUE(launcher.OnLine(first, "REQUESTING"));
+  ASSERT_TRUE(!launcher.awaiting_startup(first));
+  ASSERT_TRUE(launcher.OnLine(first, "CONSENT_REQUIRED"));
+  ASSERT_TRUE(launcher.message().id == Id::kAwaitingConsent);
+  ASSERT_TRUE(launcher.Stop());
+  ASSERT_TRUE(!launcher.Stop());
+  ASSERT_TRUE(!launcher.button_enabled());
+  ASSERT_TRUE(launcher.should_force_stop(first));
+  ASSERT_TRUE(!launcher.OnLine(first, "CONNECTED"));
+  ASSERT_TRUE(!launcher.OnLine(first, "UNREACHABLE"));
   launcher.Finished(first, false);
-  CHECK(launcher.message().id == Id::kCanceled);
-  CHECK(launcher.input_enabled() && launcher.button_enabled());
+  ASSERT_TRUE(launcher.message().id == Id::kCanceled);
+  ASSERT_TRUE(launcher.input_enabled() && launcher.button_enabled());
 
   launcher.InputChanged("222222222222");
   auto second = launcher.Start().value();
-  CHECK(first != second);
-  CHECK(!launcher.should_force_stop(first));
-  CHECK(!launcher.OnLine(first, "FIRST_FRAME 1x1"));
+  ASSERT_TRUE(first != second);
+  ASSERT_TRUE(!launcher.should_force_stop(first));
+  ASSERT_TRUE(!launcher.OnLine(first, "FIRST_FRAME 1x1"));
   launcher.Finished(first, true);
-  CHECK(launcher.message().id == Id::kVerifying);
-  CHECK(launcher.OnLine(second, "CONNECTED"));
-  CHECK(launcher.button_label() == Id::kDisconnect);
-  CHECK(launcher.message().id == Id::kAwaitingFrame);
-  CHECK(!launcher.OnLine(second, "REQUESTING"));
-  CHECK(launcher.OnLine(second, "FIRST_FRAME 640x480"));
-  CHECK(launcher.message().id == Id::kFirstFrame);
-  CHECK(launcher.message().argument == "640x480");
-  CHECK(launcher.Stop());
-  CHECK(!launcher.should_force_stop(first));
-  CHECK(launcher.should_force_stop(second));
+  ASSERT_TRUE(launcher.message().id == Id::kVerifying);
+  ASSERT_TRUE(launcher.OnLine(second, "CONNECTED"));
+  ASSERT_TRUE(launcher.button_label() == Id::kDisconnect);
+  ASSERT_TRUE(launcher.message().id == Id::kAwaitingFrame);
+  ASSERT_TRUE(!launcher.OnLine(second, "REQUESTING"));
+  ASSERT_TRUE(launcher.OnLine(second, "FIRST_FRAME 640x480"));
+  ASSERT_TRUE(launcher.message().id == Id::kFirstFrame);
+  ASSERT_TRUE(launcher.message().argument == "640x480");
+  ASSERT_TRUE(launcher.Stop());
+  ASSERT_TRUE(!launcher.should_force_stop(first));
+  ASSERT_TRUE(launcher.should_force_stop(second));
   launcher.Finished(second, true);
-  CHECK(launcher.message().id == Id::kDisconnected && !launcher.button_enabled());
-  CHECK(launcher.button_label() == Id::kConnect);
+  ASSERT_TRUE(launcher.message().id == Id::kDisconnected &&
+              !launcher.button_enabled());
+  ASSERT_TRUE(launcher.button_label() == Id::kConnect);
 
   launcher.InputChanged("333333333333");
   auto third = launcher.Start().value();
-  CHECK(launcher.OnLine(third, "FIRST_FRAME 1280x720"));
-  CHECK(launcher.message().argument == "1280x720");
+  ASSERT_TRUE(launcher.OnLine(third, "FIRST_FRAME 1280x720"));
+  ASSERT_TRUE(launcher.message().argument == "1280x720");
   launcher.Finished(third, true);
-  CHECK(launcher.message().id == Id::kSessionEnded && !launcher.Start());
+  ASSERT_TRUE(launcher.message().id == Id::kSessionEnded && !launcher.Start());
 }
 
-void CheckFailureReasons() {
+TEST(ViewerLauncherTest, FailureReasons) {
   ViewerLauncher launcher;
   launcher.InputChanged("123456789012");
   auto attempt = launcher.Start().value();
   launcher.LaunchFailed(attempt);
-  CHECK(launcher.input_enabled() && launcher.button_enabled());
-  CHECK(launcher.message().id == Id::kLaunchViewerError);
+  ASSERT_TRUE(launcher.input_enabled() && launcher.button_enabled());
+  ASSERT_TRUE(launcher.message().id == Id::kLaunchViewerError);
 
   for (const auto& [event, reason] :
        {std::pair{"CONSENT_DECLINED", Id::kRemoteDeclined},
@@ -81,59 +82,73 @@ void CheckFailureReasons() {
         std::pair{"CONSENT_TIMEOUT", Id::kRemoteTimeout},
         std::pair{"UNREACHABLE", Id::kUnreachable}}) {
     attempt = launcher.Start().value();
-    CHECK(launcher.OnLine(attempt, "CONSENT_REQUIRED"));
-    CHECK(launcher.OnLine(attempt, event));
-    CHECK(!launcher.OnLine(attempt, "CONNECTED"));
-    CHECK(!launcher.OnLine(attempt, "UNREACHABLE"));
+    ASSERT_TRUE(launcher.OnLine(attempt, "CONSENT_REQUIRED"));
+    ASSERT_TRUE(launcher.OnLine(attempt, event));
+    ASSERT_TRUE(!launcher.OnLine(attempt, "CONNECTED"));
+    ASSERT_TRUE(!launcher.OnLine(attempt, "UNREACHABLE"));
     launcher.Finished(attempt, false);
-    CHECK(launcher.message().id == reason);
+    ASSERT_TRUE(launcher.message().id == reason);
   }
   attempt = launcher.Start().value();
-  CHECK(launcher.OnLine(attempt, "CONNECTED"));
+  ASSERT_TRUE(launcher.OnLine(attempt, "CONNECTED"));
+  ASSERT_TRUE(!launcher.OnLine(attempt, "CONNECTION_FAILED"));
   launcher.Finished(attempt, false);
-  CHECK(launcher.message().id == Id::kLostBeforeFrame);
+  ASSERT_TRUE(launcher.message().id == Id::kLostBeforeFrame);
+
+  // A channel can close before the Host's shutdown notification reaches
+  // the Viewer. Preserve the established session's end message.
+  for (bool success : {false, true}) {
+    launcher.InputChanged("123456789012");
+    attempt = launcher.Start().value();
+    ASSERT_TRUE(launcher.OnLine(attempt, "CONNECTED"));
+    ASSERT_TRUE(launcher.OnLine(attempt, "FIRST_FRAME 1920x1080"));
+    ASSERT_TRUE(!launcher.OnLine(attempt, "CONNECTION_FAILED"));
+    launcher.Finished(attempt, success);
+    ASSERT_TRUE(launcher.message().id == Id::kSessionEnded);
+  }
 }
 
-void CheckStartupAndValidation() {
+TEST(ViewerLauncherTest, StartupAndValidation) {
   ViewerLauncher launcher;
-  CHECK(launcher.message().id == Id::kEnterHostCode && !launcher.button_enabled());
+  ASSERT_TRUE(launcher.message().id == Id::kEnterHostCode &&
+              !launcher.button_enabled());
   launcher.InputChanged("short");
-  CHECK(launcher.message().id == Id::kInvalidTwelveDigits && !launcher.button_enabled());
-  CHECK(!launcher.Start());
+  ASSERT_TRUE(launcher.message().id == Id::kInvalidTwelveDigits &&
+              !launcher.button_enabled());
+  ASSERT_TRUE(!launcher.Start());
   launcher.InputChanged("123456789012");
-  CHECK(launcher.message().id == Id::kReadyToConnect && launcher.button_enabled());
+  ASSERT_TRUE(launcher.message().id == Id::kReadyToConnect &&
+              launcher.button_enabled());
   auto attempt = launcher.Start().value();
-  CHECK(launcher.awaiting_startup(attempt));
-  CHECK(!launcher.OnLine(attempt, "unknown") && launcher.awaiting_startup(attempt));
-  CHECK(launcher.Stop(ViewerLauncher::StopReason::kSessionError));
-  CHECK(!launcher.awaiting_startup(attempt));
-  CHECK(!launcher.user_stopping());
+  ASSERT_TRUE(launcher.awaiting_startup(attempt));
+  ASSERT_TRUE(!launcher.OnLine(attempt, "unknown") &&
+              launcher.awaiting_startup(attempt));
+  ASSERT_TRUE(launcher.Stop(ViewerLauncher::StopReason::kSessionError));
+  ASSERT_TRUE(!launcher.awaiting_startup(attempt));
+  ASSERT_TRUE(!launcher.user_stopping());
   launcher.Finished(attempt, true);
-  CHECK(launcher.message().id == Id::kConnectFailed);
+  ASSERT_TRUE(launcher.message().id == Id::kConnectFailed);
 
   attempt = launcher.Start().value();
-  CHECK(launcher.OnLine(attempt, "CONSENT_DECLINED"));
-  CHECK(!launcher.button_enabled() && !launcher.awaiting_startup(attempt));
-  CHECK(launcher.Stop() && launcher.message().id == Id::kRemoteDeclined);
+  ASSERT_TRUE(launcher.OnLine(attempt, "CONSENT_DECLINED"));
+  ASSERT_TRUE(!launcher.button_enabled() &&
+              !launcher.awaiting_startup(attempt));
+  ASSERT_TRUE(launcher.Stop() && launcher.message().id == Id::kRemoteDeclined);
   launcher.Finished(attempt, false);
-  CHECK(launcher.message().id == Id::kRemoteDeclined);
+  ASSERT_TRUE(launcher.message().id == Id::kRemoteDeclined);
 }
 
 }  // namespace
 
-int main() {
+TEST(ViewerLauncherTest, DisconnectAndInvalidInput) {
   ViewerLauncher launcher;
   launcher.InputChanged("1234 5678 9012");
   auto attempt = launcher.Start().value();
-  CHECK(launcher.OnLine(attempt, "CONNECTED"));
-  CHECK(launcher.OnLine(attempt, "FIRST_FRAME 1280x720"));
-  CHECK(launcher.OnLine(attempt, "LOCAL_DISCONNECT"));
+  ASSERT_TRUE(launcher.OnLine(attempt, "CONNECTED"));
+  ASSERT_TRUE(launcher.OnLine(attempt, "FIRST_FRAME 1280x720"));
+  ASSERT_TRUE(launcher.OnLine(attempt, "LOCAL_DISCONNECT"));
   launcher.Finished(attempt, true);
-  CHECK(launcher.message().id == Id::kDisconnected);
+  ASSERT_TRUE(launcher.message().id == Id::kDisconnected);
   launcher.InputChanged("1234 5678 90ab");
-  CHECK(!launcher.button_enabled());
-  CheckActionsAndReconnect();
-  CheckFailureReasons();
-  CheckStartupAndValidation();
-  return 0;
+  ASSERT_TRUE(!launcher.button_enabled());
 }

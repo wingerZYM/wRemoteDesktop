@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/viewer/decoder_formats.h"
 
 #include <algorithm>
@@ -36,6 +37,16 @@ std::vector<webrtc::SdpVideoFormat> DesktopDecoderFormats(
   }
   if (h264 != H264DecodeSupport::kUnavailable) {
     builtin.insert(position, main);
+  }
+  // A preference changes offer order without removing the fallback.
+  const auto preference = prefs::Session()[prefs::kCodec];
+  if (preference) {
+    const auto wanted = preference == 1 ? main : webrtc::SdpVideoFormat::AV1Profile0();
+    auto first = std::ranges::find_if(builtin, [&](const auto& format) {
+      return format.IsSameCodec(wanted);
+    });
+    if (first != builtin.end())
+      std::rotate(builtin.begin(), first, std::next(first));
   }
   return builtin;
 }

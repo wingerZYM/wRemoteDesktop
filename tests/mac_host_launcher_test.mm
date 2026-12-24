@@ -1,4 +1,6 @@
 #import <AppKit/AppKit.h>
+
+#include "testing/gtest/include/gtest/gtest.h"
 #include <unistd.h>
 
 #include <cstdio>
@@ -385,7 +387,13 @@ int RunHost() {
 }
 }  // namespace remote_desktop
 
-int main(int argc, char** argv) {
+void CheckMacFixture();
+
+TEST(MacDesktopTest, HostLauncher) {
+  CheckMacFixture();
+}
+
+int RunMacFixture(int argc, char** argv) {
   @autoreleasepool {
     if ([NSProcessInfo.processInfo.arguments
             containsObject:@"--desktop-session"]) {

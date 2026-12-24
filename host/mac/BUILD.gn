@@ -17,7 +17,11 @@ bundle_data("sharing_icon") {
 
 action("prepare_continue_prompt") {
   script = "../prepare_continue.py"
-  inputs = [ "//remoting/host/continue_window_mac.mm" ]
+  inputs = [
+    "//remoting/host/continue_window_mac.mm",
+    "//remoting/host/continue_window.h",
+    "//remoting/host/continue_window.cc",
+  ]
   outputs = [ "$target_gen_dir/continue_prompt.mm" ]
   args = rebase_path(inputs + outputs, root_build_dir)
 }
@@ -39,12 +43,14 @@ action("prepare_lifetime") {
     "//remoting/signaling/ftl_signal_strategy.cc",
     "//remoting/host/it2me/it2me_host.cc",
     "//remoting/host/client_session.cc",
+    "//remoting/host/input_injector_mac.cc",
   ]
   outputs = [
     "$target_gen_dir/host_desktop_environment.cc",
     "$target_gen_dir/host_ftl_signal_strategy.cc",
     "$target_gen_dir/support_host.cc",
     "$target_gen_dir/support_peer.cc",
+    "$target_gen_dir/host_input_injector.cc",
   ]
   args = [ "--mac" ] + rebase_path(inputs + outputs, root_build_dir)
 }
@@ -80,6 +86,8 @@ action("prepare_viewport") {
 source_set("host_core") {
   configs += [ "//remoting/build/config:version" ]
   sources = [
+    "../text_clipboard.cc",
+    "../text_clipboard.h",
     "../system_audio.cc",
     "../posix/loopback_audio.cc",
     "../consent_dialog.cc",
@@ -118,6 +126,8 @@ source_set("host_core") {
   deps = [
     "//remote_desktop/app/l10n",
     "//remote_desktop/shared:session_audio_manager",
+    "//remote_desktop/viewer:text_clipboard",
+    "//remoting/host:clipboard",
     ":prepare_lifetime",
     ":prepare_viewport",
     "//remote_desktop/shared:video_viewport",

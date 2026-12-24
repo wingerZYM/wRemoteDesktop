@@ -5,11 +5,11 @@
 #include <vector>
 
 #include "base/at_exit.h"
-#include "base/check.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/files/file_util.h"
 #include "build/build_config.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/webrtc/api/video/encoded_image.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -54,29 +54,30 @@ void CheckFrame(const base::FilePath& path) {
                       [](std::unique_ptr<Encoder::EncodedFrame>* out,
                          Encoder::EncodeResult status,
                          std::unique_ptr<Encoder::EncodedFrame> packet) {
-                        CHECK(status == Encoder::EncodeResult::SUCCEEDED);
+                        EXPECT_TRUE(status == Encoder::EncodeResult::SUCCEEDED);
                         *out = std::move(packet);
                       },
                       &result));
-  CHECK(result && result->key_frame && result->data);
-  CHECK(result->dimensions.equals(webrtc::DesktopSize(kWidth, kHeight)));
-  CHECK(base::WriteFile(path, std::string_view(reinterpret_cast<const char*>(
-                                                   result->data->data()),
-                                               result->data->size())));
+  EXPECT_TRUE(result && result->key_frame && result->data);
+  EXPECT_TRUE(result->dimensions.equals(webrtc::DesktopSize(kWidth, kHeight)));
+  EXPECT_TRUE(base::WriteFile(
+      path,
+      std::string_view(reinterpret_cast<const char*>(result->data->data()),
+                       result->data->size())));
 }
 #else
 class FrameCheck final : public webrtc::DecodedImageCallback {
  public:
   int32_t Decoded(webrtc::VideoFrame& frame) override {
-    CHECK_EQ(frame.width(), kWidth);
-    CHECK_EQ(frame.height(), kHeight);
+    EXPECT_EQ(frame.width(), kWidth);
+    EXPECT_EQ(frame.height(), kHeight);
     auto pixels = frame.video_frame_buffer()->ToI420();
-    CHECK(pixels);
+    EXPECT_TRUE(pixels);
     // Sample one point well inside each half, allowing for VP8 quantization.
     const auto* luma = pixels->DataY();
-    CHECK_LT(*luma, 35);
+    EXPECT_LT(*luma, 35);
     // SAFETY: an I420 Y plane has at least width() bytes in its first row.
-    CHECK_GT(UNSAFE_BUFFERS(luma[3 * kWidth / 4]), 215);
+    EXPECT_GT(UNSAFE_BUFFERS(luma[3 * kWidth / 4]), 215);
     received = true;
     return 0;
   }
@@ -85,7 +86,7 @@ class FrameCheck final : public webrtc::DecodedImageCallback {
 
 void CheckFrame(const base::FilePath& path) {
   std::string bytes;
-  CHECK(base::ReadFileToStringWithMaxSize(path, &bytes, 1024 * 1024));
+  EXPECT_TRUE(base::ReadFileToStringWithMaxSize(path, &bytes, 1024 * 1024));
   webrtc::EncodedImage image;
   image.SetEncodedData(webrtc::EncodedImageBuffer::Create(
       reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
@@ -93,27 +94,32 @@ void CheckFrame(const base::FilePath& path) {
   auto env = webrtc::CreateEnvironment();
   auto factory = webrtc::CreateBuiltinVideoDecoderFactory();
   auto decoder = factory->Create(env, webrtc::SdpVideoFormat::VP8());
-  CHECK(decoder);
+  EXPECT_TRUE(decoder);
   webrtc::VideoDecoder::Settings config;
   config.set_codec_type(webrtc::kVideoCodecVP8);
   config.set_max_render_resolution({kWidth, kHeight});
-  CHECK(decoder->Configure(config));
+  EXPECT_TRUE(decoder->Configure(config));
   FrameCheck output;
-  CHECK_EQ(decoder->RegisterDecodeCompleteCallback(&output), 0);
-  CHECK_EQ(decoder->Decode(image, 0), 0);
-  CHECK(output.received);
+  EXPECT_EQ(decoder->RegisterDecodeCompleteCallback(&output), 0);
+  EXPECT_EQ(decoder->Decode(image, 0), 0);
+  EXPECT_TRUE(output.received);
   decoder->Release();
 }
 #endif
 }  // namespace
 
-int main(int argc, char** argv) {
+TEST(MacHostVideoTest, RecordedFrame) {
   base::AtExitManager exit;
-  base::CommandLine::Init(argc, argv);
   auto path =
       base::CommandLine::ForCurrentProcess()->GetSwitchValuePath("frame");
-  CHECK(!path.empty());
+  EXPECT_TRUE(!path.empty());
   CheckFrame(path);
   std::puts("PASS VP8 1280x720");
-  return 0;
+  return;
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  return RUN_ALL_TESTS();
 }

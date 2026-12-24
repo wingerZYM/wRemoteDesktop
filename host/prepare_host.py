@@ -53,6 +53,7 @@ def prepare_peer(peer_src, peer_out, *, windows):
                    '#include "remoting/host/client_session.h"',
                    '#include "remoting/host/client_session.h"\n'
                    '#include "remote_desktop/host/session_files.h"\n'
+                   '#include "remote_desktop/app/settings/preferences.h"\n'
                    '#include "remoting/protocol/webrtc_transport.h"')
     if windows:
         # Both wRD endpoints negotiate their capabilities directly. Chromium 138's
@@ -63,16 +64,19 @@ def prepare_peer(peer_src, peer_out, *, windows):
             '#include "remote_desktop/shared/system_audio.h"\n' + peer)
     peer = replace(peer, "desktop_environment_->CreateAudioCapturer()",
                    "remote_desktop::CreateSwitchableSystemAudio()")
+    # wRD does not record the Chromium RTC log or negotiate its download.
     peer = replace(peer, "  host_capabilities_.append(protocol::kRtcLogTransferCapability);",
                    '  host_capabilities_.append(remote_desktop::kSystemAudioCapability).append(" ");\n'
-                   '  host_capabilities_.append(protocol::kRtcLogTransferCapability);')
+                   '  host_capabilities_.append(remote_desktop::kChatCapability);')
     peer = replace(peer, "      IntersectCapabilities(*client_capabilities_, host_capabilities_);",
                    "      IntersectCapabilities(*client_capabilities_, host_capabilities_);\n"
                    "  remote_desktop::SetAudioViewerAvailable(\n"
                    "      HasCapability(capabilities_, remote_desktop::kSystemAudioCapability));")
     peer = replace(peer, "host_capabilities_.append(protocol::kFileTransferCapability);",
-                   """host_capabilities_.append(remote_desktop::kUploadCapability);
-    host_capabilities_.append(" ").append(remote_desktop::kHostSendCapability);""")
+                   """if (remote_desktop::prefs::Session()[remote_desktop::prefs::kFiles]) {
+      host_capabilities_.append(remote_desktop::kUploadCapability);
+      host_capabilities_.append(" ").append(remote_desktop::kHostSendCapability);
+    }""")
     peer = replace(peer, """  if (HasCapability(capabilities_, protocol::kFileTransferCapability)) {
     data_channel_manager_.RegisterCreateHandlerCallback(
         kFileTransferDataChannelPrefix,
@@ -91,7 +95,8 @@ def prepare_peer(peer_src, peer_out, *, windows):
       data_channel_manager_.RegisterCreateHandlerCallback(remote_desktop::kChatCapability,
           base::BindRepeating(&remote_desktop::HostChat::Receive, std::move(chat)));
     }
-    if (HasCapability(capabilities_, remote_desktop::kUploadCapability)) {
+    if (remote_desktop::prefs::Session()[remote_desktop::prefs::kFiles] &&
+        HasCapability(capabilities_, remote_desktop::kUploadCapability)) {
       remote_desktop::HostSessionFiles::OpenChannel open;
       if (HasCapability(capabilities_, remote_desktop::kHostSendCapability)) {
         open = base::BindRepeating([](base::WeakPtr<ClientSession> peer)
@@ -109,16 +114,15 @@ def prepare_peer(peer_src, peer_out, *, windows):
       data_channel_manager_.RegisterCreateHandlerCallback(remote_desktop::kUploadCapability,
           base::BindRepeating(&remote_desktop::HostSessionFiles::Receive, std::move(files)));
     }""")
-    peer = replace(peer, "  host_capabilities_.append(protocol::kRtcLogTransferCapability);",
-                   '  host_capabilities_.append(remote_desktop::kChatCapability);\n'
-                   '  host_capabilities_.append(" ");\n'
-                   '  host_capabilities_.append(protocol::kRtcLogTransferCapability);')
     # Native ownership/change notifications already distinguish remote writes.
     # Preserve both session policy filters, including size and input restrictions.
     peer = replace(peer, """  clipboard_echo_filter_.set_host_stub(input_injector_.get());
   clipboard_echo_filter_.set_client_stub(connection_->client_stub());""",
-                   """  host_clipboard_filter_.set_clipboard_stub(input_injector_.get());
-  client_clipboard_filter_.set_clipboard_stub(connection_->client_stub());""")
+                   """  const auto& clipboard = remote_desktop::prefs::Session();
+  host_clipboard_filter_.set_clipboard_stub(
+      clipboard.receive_text() ? input_injector_.get() : nullptr);
+  client_clipboard_filter_.set_clipboard_stub(
+      clipboard.send_text() ? connection_->client_stub() : nullptr);""")
     if "--mac" in sys.argv:
         peer = '#include "viewport_connection.h"\n' + peer
         peer = replace(peer, '  host_capabilities_.append(remote_desktop::kChatCapability);',
@@ -212,7 +216,20 @@ if sys.argv[1] in ("--linux", "--mac"):
         basic_out.parent.mkdir(parents=True, exist_ok=True)
         basic_out.write_text('#include "remote_desktop/host/linux/host_platform.h"\n' + basic_source)
     else:
-        environment, ftl, support, peer, env_out, ftl_out, support_out, peer_out = paths
+        (environment, ftl, support, peer, injector, env_out, ftl_out,
+         support_out, peer_out, injector_out) = paths
+        # In 138 only the clipboard is dispatched via input_thread_task_runner_.
+        # Start, pasteboard access and teardown must all run on the UI sequence.
+        source = replace(injector.read_text(),
+                         "new Core(input_thread_task_runner, ui_thread_task_runner)",
+                         "new Core(ui_thread_task_runner, ui_thread_task_runner)")
+        # Windows and Linux may send only the moving axis. Protobuf returns
+        # zero for an omitted delta, including ordinary pointer events.
+        source = replace(source,
+                         "if (event.has_wheel_delta_x() && event.has_wheel_delta_y()) {",
+                         "if (event.wheel_delta_x() != 0 || event.wheel_delta_y() != 0) {")
+        injector_out.parent.mkdir(exist_ok=True, parents=True)
+        injector_out.write_text(use_native_clipboard(source))
     prepare_session_lifetime(environment, ftl, env_out, ftl_out, branded_indicator=True)
     prepare_peer(peer, peer_out, windows=False)
     source = replace(support.read_text(encoding="utf-8"),
@@ -260,6 +277,12 @@ injector = replace(injector_src.read_text(encoding="utf-8"),
                    '#include "remoting/host/input_injector.h"',
                    '#include "remoting/host/input_injector.h"\n'
                    '#include "remote_desktop/host/win/input_origin.h"')
+# Send each axis in its own INPUT. On Windows 11 the combined flags
+# drop horizontal movement even when the signed delta is nonzero.
+injector = replace(injector, """      // According to MSDN, MOUSEEVENTF_HWHELL and MOUSEEVENTF_WHEEL are both
+      // required for a horizontal wheel event.
+      input.mi.dwFlags = MOUSEEVENTF_HWHEEL | MOUSEEVENTF_WHEEL;""",
+                   "      input.mi.dwFlags = MOUSEEVENTF_HWHEEL;")
 injector = replace(injector, "  input.ki.dwFlags = flags;",
                    "  input.ki.dwFlags = flags;\n"
                    "  input.ki.dwExtraInfo = remote_desktop::kRemoteInputExtraInfo;")

@@ -65,6 +65,7 @@ class Conversation {
     l10n::Language language = l10n::Language::kSystem;
     uint64_t revision = 0;
     uint64_t notices = 0;
+    uint64_t reveals = 0;
     bool online = false;
     uint64_t file_id = 0;
     bool can_accept = false;

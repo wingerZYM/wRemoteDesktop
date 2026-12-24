@@ -18,6 +18,7 @@
 #include "remote_desktop/viewer/posix/audio_player.h"
 #include "remoting/proto/audio.pb.h"
 #include "remoting/protocol/audio_source.h"
+#include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
 using remote_desktop::SetHostAudioEnabled;
@@ -115,19 +116,27 @@ int CheckLoopback() {
 }
 }  // namespace
 
+TEST(PosixAudioDevice, ToneOrLoopback) {
+  const auto& args = *base::CommandLine::ForCurrentProcess();
+  if (args.HasSwitch("play-test-tone")) {
+    EXPECT_EQ(PlayTone(), 0);
+  } else if (args.HasSwitch("check-loopback")) {
+    EXPECT_EQ(CheckLoopback(), 0);
+  } else {
+    GTEST_SKIP() << "Requires an explicit audio device mode";
+  }
+}
+
 int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
   base::AtExitManager at_exit;
   base::CommandLine::Init(argc, argv);
   base::SingleThreadTaskExecutor io(base::MessagePumpType::IO);
   base::ThreadPoolInstance::CreateAndStartWithDefaultParams("wRDAudioTest");
-  const auto& args = *base::CommandLine::ForCurrentProcess();
-  int result = 2;
-  if (args.HasSwitch("play-test-tone")) {
-    result = PlayTone();
-  } else if (args.HasSwitch("check-loopback")) {
-    result = CheckLoopback();
-  }
+  int result = RUN_ALL_TESTS();
   base::ThreadPoolInstance::Get()->FlushForTesting();
   base::ThreadPoolInstance::Get()->Shutdown();
-  return result;
+  return result == 0 && testing::UnitTest::GetInstance()->skipped_test_count()
+             ? 2
+             : result;
 }

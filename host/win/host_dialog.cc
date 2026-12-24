@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/win/host_dialog.h"
 #include "remote_desktop/host/consent_dialog.h"
 #include "base/functional/callback_helpers.h"
@@ -43,6 +44,8 @@ HRESULT CALLBACK OnDialogEvent(HWND window, UINT event, WPARAM elapsed, LPARAM,
     SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     SetForegroundWindow(window);
+    // Let TaskDialog focus nDefaultButton. Its visible buttons are nested
+    // controls without direct child IDs, so GetDlgItem would clear focus.
     if (!state.canceled.load())
       state.report.Run(ConsentStatus::kWaiting);
   }
@@ -66,7 +69,17 @@ Result AskCustomer(std::shared_ptr<DialogState> state) {
   config.pszWindowTitle = Wide(Id::kRequestTitle);
   config.pszMainIcon = MAKEINTRESOURCEW(IDI_WRD_ASSIST);
   config.pszMainInstruction = Wide(Id::kRequestQuestion);
-  config.pszContent = Wide(Id::kConsentDetail);
+  std::wstring detail = std::wstring(Wide(Id::kConsentDetail)) + L"\n\n" +
+                        Wide(Id::kPrefReminderNote) + L"\n" + Wide(Id::kPrefReminder);
+  config.pszContent = detail.c_str();
+  namespace prefs = remote_desktop::prefs;
+  constexpr int kFirstInterval = 110;
+  const TASKDIALOG_BUTTON intervals[] = {
+      {kFirstInterval, Wide(Id::kPrefMinutes15)}, {kFirstInterval+1, Wide(Id::kPrefMinutes30)},
+      {kFirstInterval+2, Wide(Id::kPrefMinutes60)}};
+  config.cRadioButtons = std::size(intervals);
+  config.pRadioButtons = intervals;
+  config.nDefaultRadioButton = kFirstInterval + prefs::Session()[prefs::kReminder];
   config.cxWidth = 242;
   config.pButtons = buttons;
   config.cButtons = std::size(buttons);
@@ -74,7 +87,8 @@ Result AskCustomer(std::shared_ptr<DialogState> state) {
   config.pfCallback = &OnDialogEvent;
   config.lpCallbackData = reinterpret_cast<LONG_PTR>(state.get());
   int button = IDNO;
-  HRESULT result = TaskDialogIndirect(&config, &button, nullptr, nullptr);
+  int interval = config.nDefaultRadioButton;
+  HRESULT result = TaskDialogIndirect(&config, &button, &interval, nullptr);
   if (state->canceled.load())
     return Result::CANCEL;
   if (FAILED(result)) {
@@ -82,6 +96,10 @@ Result AskCustomer(std::shared_ptr<DialogState> state) {
     return Result::CANCEL;
   }
   if (!state->timed_out && button == IDYES) {
+    if (!prefs::ApproveSharing(interval-kFirstInterval)) {
+      state->report.Run(ConsentStatus::kDialogFailed);
+      return Result::CANCEL;
+    }
     state->report.Run(ConsentStatus::kAccepted);
     return Result::OK;
   }

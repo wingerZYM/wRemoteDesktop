@@ -37,6 +37,20 @@ def wait(read, message, seconds=45):
         time.sleep(0.1)
     raise RuntimeError(message)
 
+def focused_control(dialog):
+    class GuiThreadInfo(ctypes.Structure):
+        _fields_ = [("size", win.DWORD), ("flags", win.DWORD),
+                    ("active", win.HWND), ("focus", win.HWND), ("capture", win.HWND),
+                    ("menu", win.HWND), ("move", win.HWND), ("caret", win.HWND),
+                    ("caret_rect", win.RECT)]
+
+    info = GuiThreadInfo()
+    info.size = ctypes.sizeof(info)
+    thread = user.GetWindowThreadProcessId(dialog, None)
+    user.GetGUIThreadInfo.argtypes = [win.DWORD, ctypes.POINTER(GuiThreadInfo)]
+    return info.focus if user.GetGUIThreadInfo(thread, ctypes.byref(info)) else None
+
+
 def window(process):
     result = []
     @callback
@@ -272,13 +286,21 @@ if __name__ == "__main__":
     parser.add_argument("--bin", type=Path, default=DEFAULT_BIN)
     parser.add_argument("--config", type=Path, help="Use an existing signaling server profile")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-invitations", action="store_true",
+                      help="Check support code and full invitation with a local test broker")
     mode.add_argument("--wait-for-share", action="store_true")
     mode.add_argument("--startup-only", action="store_true", help="Check role windows and rotate a code without requesting sharing or elevation")
     args = parser.parse_args()
+    if args.check_invitations and args.config:
+        parser.error("--check-invitations requires the local test broker")
     user.SetProcessDPIAware()
     if args.config:
         verify(args.bin.resolve(), args.config.resolve(strict=True), args.wait_for_share,
                startup_only=args.startup_only)
     else:
         with TemporaryDirectory() as tmp, broker(args.bin.resolve(), Path(tmp)) as profile:
-            verify(args.bin.resolve(), profile, args.wait_for_share, startup_only=args.startup_only)
+            if args.check_invitations:
+                for full in (False, True):
+                    verify(args.bin.resolve(), profile, share=False, full_invitation=full)
+            else:
+                verify(args.bin.resolve(), profile, args.wait_for_share, startup_only=args.startup_only)

@@ -9,11 +9,7 @@
 
 #include <atomic>
 
-#include "build/build_config.h"
-#if BUILDFLAG(IS_MAC)
-#include "base/apple/bundle_locations.h"
-#endif
-#include "base/base_paths.h"
+#include "remote_desktop/shared/service_profile_path.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
@@ -151,13 +147,9 @@ std::optional<Invitation> ReadServiceProfile() {
     if (path.empty() || path.ReferencesParent())
       return std::nullopt;
   } else {
-#if BUILDFLAG(IS_MAC)
-    path = base::apple::MainBundlePath().DirName().AppendASCII("signaling.conf");
-#else
-    if (!base::PathService::Get(base::FILE_EXE, &path))
+    path = ServiceSidecar();
+    if (path.empty())
       return {};
-    path = path.DirName().AppendASCII("signaling.conf");
-#endif
   }
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
   if (!file.IsValid()) {

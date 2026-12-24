@@ -137,14 +137,14 @@ impl = ('#include <vector>\n#include "base/strings/string_util.h"\n'
 impl = replace_once(impl, """    const protocol::Capabilities& capabilities) {
   NOTIMPLEMENTED();""", """    const protocol::Capabilities& capabilities) {
   std::vector<std::string> supported;
-  if (HasCapability(capabilities.capabilities(), remote_desktop::kSystemAudioCapability)) {
+  if (remote_desktop::prefs::Session()[remote_desktop::prefs::kPlayback] && HasCapability(capabilities.capabilities(), remote_desktop::kSystemAudioCapability)) {
     supported.emplace_back(remote_desktop::kSystemAudioCapability);
     session_audio_.AllowPlayback();
   }
   // A 138 Host sends per-monitor stream labels only after this negotiation.
   if (HasCapability(capabilities.capabilities(), protocol::kMultiStreamCapability))
     supported.emplace_back(protocol::kMultiStreamCapability);
-  upload_available_ = file_dialogs_ && HasCapability(capabilities.capabilities(), remote_desktop::kUploadCapability);
+  upload_available_ = remote_desktop::prefs::Session()[remote_desktop::prefs::kFiles] && file_dialogs_ && HasCapability(capabilities.capabilities(), remote_desktop::kUploadCapability);
   if (upload_available_) {
     static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->SetFileDialogs(file_dialogs_);
     supported.emplace_back(remote_desktop::kUploadCapability);
@@ -211,7 +211,8 @@ bool RemotingClient::OnSignalStrategyIncomingMessage(
 }
 }  // namespace remoting
 """
-impl = ('#include "base/task/thread_pool.h"\n'
+impl = ('#include "remote_desktop/app/settings/preferences.h"\n'
+        '#include "base/task/thread_pool.h"\n'
         '#include "remote_desktop/shared/system_audio.h"\n' + impl)
 impl = replace_once(impl, "  connection_->set_video_renderer(video_renderer_.get());",
                     """  connection_->set_video_renderer(video_renderer_.get());
@@ -320,7 +321,7 @@ h = replace_once(h, "  State state_ = INITIALIZING;", """  remote_desktop::Uploa
   std::unique_ptr<remote_desktop::Upload> file_transfer_;
   remote_desktop::ChatChannel chat_;
   bool accept_host_files_ = false;
-  bool tcp_relay_ = false;
+  scoped_refptr<TransportContext> route_context_;
   remote_desktop::Downlink downlink_;
   bool route_enabled_ = false;
   base::OneShotTimer route_timer_;
@@ -340,9 +341,10 @@ cc = (protocol / "webrtc_connection_to_host.cc").read_text().replace("WebrtcConn
 cc = replace_once(cc, '"remoting/protocol/webrtc_connection_to_host.h"', '"viewer_connection.h"')
 cc = '#include "base/command_line.h"\n#include "base/strings/string_number_conversions.h"\n' + cc
 cc = '#include "remote_desktop/shared/video_rate.h"\n#include "remoting/proto/control.pb.h"\n' + cc
+cc = replace_once(cc, "  transport_ = std::make_unique<WebrtcTransport>(",
+                  "  route_context_ = transport_context;\n  transport_ = std::make_unique<WebrtcTransport>(")
 cc = replace_once(cc, "    const TransportRoute& route) {}", """    const TransportRoute& route) {
-  const bool tcp = remote_desktop::IsTcpRelay(route.type == TransportRoute::RELAY,
-                                               transport_->transport_protocol());
+  const auto previous = downlink_.path;
   ++downlink_.generation;
 #if BUILDFLAG(IS_WIN)
   feedback_.Reset();
@@ -353,11 +355,8 @@ cc = replace_once(cc, "    const TransportRoute& route) {}", """    const Transp
     SendVideoRates();
     return;
   }
-  if (tcp_relay_ != tcp) {
-    tcp_relay_ = tcp;
-    if (state_ == CONNECTED && host_stub())
-      SendVideoRates();
-  }
+  if (previous != downlink_.path && state_ == CONNECTED && host_stub())
+    SendVideoRates();
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -395,14 +394,16 @@ void ViewerConnectionToHost::PollFeedback(bool visible, remote_desktop::Quality 
 
 void ViewerConnectionToHost::EnableRoutes() {
   route_enabled_ = true;
-  int limit = 0;
-  if (base::StringToInt(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-          "wrd-video-receive-bps"), &limit) && limit >= 1000 && limit <= remote_desktop::kMaxVideoBps)
-    downlink_.limit = limit;
   SendVideoRates();
 }
 
 void ViewerConnectionToHost::SendVideoRates() {
+  // The standard control channel also supports a maximum. Do not require
+  // either peer to opt in to experimental adaptive routing to honor it.
+  int limit = 0;
+  if (base::StringToInt(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          "wrd-video-receive-bps"), &limit) && limit >= 1000 && limit <= remote_desktop::kMaxVideoBps)
+    downlink_.limit = limit;
   if (route_enabled_) {
     if (!downlink_.generation || state_ != CONNECTED || !host_stub())
       return;
@@ -421,9 +422,13 @@ void ViewerConnectionToHost::SendVideoRates() {
     return;
   }
   PeerConnectionParameters rates;
-  rates.set_preferred_min_bitrate_bps(tcp_relay_ ? 0 : remote_desktop::kLegacyVideoMinBps);
-  if (tcp_relay_)
-    rates.set_preferred_max_bitrate_bps(remote_desktop::kTcpVideoMaxBps);
+  const bool tcp = remote_desktop::StreamRelay(downlink_.path);
+  const bool relay = tcp || downlink_.path == remote_desktop::VideoPath::kUdp;
+  rates.set_preferred_min_bitrate_bps(tcp ? 0 : remote_desktop::kLegacyVideoMinBps);
+  const int cap = remote_desktop::ViewerReceiveLimit(
+      relay, tcp, relay ? route_context_->GetTurnMaxRateKbps() : 0, downlink_.limit);
+  if (cap)
+    rates.set_preferred_max_bitrate_bps(cap);
   host_stub()->ControlPeerConnection(rates);
 }""")
 cc = replace_once(cc, """    GetOrCreateVideoAdapter(video_stream_label)

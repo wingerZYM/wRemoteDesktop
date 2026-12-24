@@ -1,0 +1,40 @@
+{
+  "common": [
+    "adaptive_video_test",
+    "data_channel_test",
+    "desktop_core_test",
+    "diagnostics_test",
+    "host_launcher_test",
+    "preferences_test",
+    "release_acceptance_test",
+    "session_icu_test",
+    "video_feedback_test",
+    "video_rate_replay_test",
+    "viewer_display_test",
+    "viewer_launcher_test"
+  ],
+  "linux": [
+    "audio_consent_test",
+    "continue_timer_test",
+    "host_video_test",
+    "ice_selection_test",
+    "mac_launch_options_test",
+    "signaling_quota_test",
+    "video_pacer_test",
+    "wayland_input_queue_test"
+  ],
+  "win": [
+    "signaling_quota_test"
+  ],
+  "mac": [
+    "mac_launch_options_test"
+  ],
+  "linux_ui": [
+    "gtk_support_test",
+    "gtk_sharing_language_test",
+    "gtk_viewer_input_test",
+    "gtk_viewer_paint_test",
+    "gtk_upload_dialog_test",
+    "viewer_display_menu_test"
+  ]
+}

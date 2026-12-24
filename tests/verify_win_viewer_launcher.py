@@ -50,6 +50,11 @@ def exercise(executable, check_timeout):
         expect(2105, "对方已拒绝共享。", "The other person declined to share.")
         expect(2102, "连接对方", "Connect")
         assert value(hwnd, 2101) == "333333333333"
+        start("666666666666")
+        expect(2105, "本次会话已结束。", "Session ended.")
+        expect(2102, "连接对方", "Connect")
+        assert value(hwnd, 2101) == "" and not user.IsWindowEnabled(button)
+        print("PASS: Host stopped after a frame, session ended and code cleared", flush=True)
         for code, size in (("222222222222", "640x480"), ("444444444444", "1280x720")):
             start(code)
             expect(2105, f"已显示远程桌面 {size}", f"Remote desktop displayed at {size}")

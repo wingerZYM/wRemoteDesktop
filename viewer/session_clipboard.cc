@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/viewer/session_clipboard.h"
 
 #include "base/command_line.h"
@@ -31,6 +32,7 @@ SessionClipboard::~SessionClipboard() {
 }
 
 void SessionClipboard::OnConnected() {
+  if (!prefs::Session().send_text() && !prefs::Session().receive_text()) return;
   clipboard_ = TextClipboard::Create(
       base::BindRepeating(&SessionClipboard::OnCopy, base::Unretained(this)));
 }
@@ -38,7 +40,7 @@ void SessionClipboard::OnDisconnected() { clipboard_.reset(); }
 void SessionClipboard::OnConnectionFailed() { clipboard_.reset(); }
 
 void SessionClipboard::OnCopy(std::string_view text) {
-  if (!IsValidClipboardText(text)) {
+  if (!prefs::Session().send_text() || !IsValidClipboardText(text)) {
     ReportSize("CLIPBOARD_SKIPPED", text.size());
     return;
   }
@@ -51,7 +53,7 @@ void SessionClipboard::OnCopy(std::string_view text) {
 
 void SessionClipboard::InjectClipboardEvent(
     const remoting::protocol::ClipboardEvent& event) {
-  if (clipboard_ && event.mime_type() == remoting::kMimeTypeTextUtf8 &&
+  if (prefs::Session().receive_text() && clipboard_ && event.mime_type() == remoting::kMimeTypeTextUtf8 &&
       event.has_data() && IsValidClipboardText(event.data())) {
     ReportSize("CLIPBOARD_RECEIVED", event.data().size());
     clipboard_->Write(remoting::ReplaceCrLfByLf(event.data()));

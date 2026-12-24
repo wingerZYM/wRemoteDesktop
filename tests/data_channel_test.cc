@@ -4,14 +4,13 @@
 #include <vector>
 
 #include "base/at_exit.h"
-#include "base/check.h"
-#include "base/check_op.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_executor.h"
 #include "remote_desktop/shared/upload.pb.h"
 #include "remoting/base/compound_buffer.h"
 #include "remoting/protocol/webrtc_data_stream_adapter.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/webrtc/api/make_ref_counted.h"
 
 namespace {
@@ -62,8 +61,8 @@ class Events final : public remoting::protocol::MessagePipe::EventHandler {
       std::unique_ptr<remoting::CompoundBuffer> buffer) override {
     ChatPacket packet;
     remoting::CompoundBufferInputStream stream(buffer.get());
-    CHECK(packet.ParseFromZeroCopyStream(&stream));
-    CHECK_EQ(packet.id(), 1u);
+    EXPECT_TRUE(packet.ParseFromZeroCopyStream(&stream));
+    EXPECT_EQ(packet.id(), 1u);
     events.push_back(packet.text());
   }
   std::vector<std::string> events;
@@ -77,20 +76,20 @@ void CheckOpen(Channel::DataState initial) {
   if (initial == Channel::kConnecting) {
     channel->Notify(Channel::kOpen);
   }
-  CHECK(handler.events.empty());
+  EXPECT_TRUE(handler.events.empty());
   base::RunLoop().RunUntilIdle();
   std::vector<std::string> expected{"open"};
   if (initial == Channel::kOpen) {
     expected.emplace_back("首条消息");
   }
-  CHECK(handler.events == expected);
+  EXPECT_TRUE(handler.events == expected);
 
   channel->Notify(Channel::kOpen);
   channel->Notify(Channel::kClosing);
   channel->Notify(Channel::kClosed);
   base::RunLoop().RunUntilIdle();
   expected.emplace_back("close");
-  CHECK(handler.events == expected);
+  EXPECT_TRUE(handler.events == expected);
 }
 
 void CheckClosedBeforeStart(Channel::DataState initial) {
@@ -102,21 +101,26 @@ void CheckClosedBeforeStart(Channel::DataState initial) {
   }
   base::RunLoop().RunUntilIdle();
   pipe.Start(&handler);
-  CHECK(handler.events.empty());
+  EXPECT_TRUE(handler.events.empty());
   channel->Notify(Channel::kClosed);
   base::RunLoop().RunUntilIdle();
-  CHECK(handler.events == std::vector<std::string>{"close"});
+  EXPECT_TRUE(handler.events == std::vector<std::string>{"close"});
 }
 }  // namespace
 
-int main() {
+TEST(DataChannelTest, Open) {
   base::AtExitManager exit;
   base::SingleThreadTaskExecutor tasks;
   CheckOpen(Channel::kConnecting);
   CheckOpen(Channel::kOpen);
+  base::RunLoop().RunUntilIdle();
+}
+
+TEST(DataChannelTest, CloseBeforeStart) {
+  base::AtExitManager exit;
+  base::SingleThreadTaskExecutor tasks;
   CheckClosedBeforeStart(Channel::kOpen);
   CheckClosedBeforeStart(Channel::kClosing);
   CheckClosedBeforeStart(Channel::kClosed);
   base::RunLoop().RunUntilIdle();
-  return 0;
 }

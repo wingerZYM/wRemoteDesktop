@@ -15,6 +15,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "remote_desktop/app/host_launcher.h"
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/settings/editor.h"
 #import "remote_desktop/app/l10n/mac_language.h"
 #import "remote_desktop/app/mac/host_app.h"
 #include "remote_desktop/app/mac/launch_options.h"
@@ -191,6 +192,21 @@ NSTextField* Label(NSView* parent,
   __weak WRDLauncher* weakSelf = self;
   loc::WatchMacLanguage(root, ^{
     [weakSelf refreshLanguage];
+  });
+  rd::prefs::SetActions([weakSelf] {
+    WRDLauncher* owner = weakSelf;
+    rd::prefs::Actions actions;
+    if (owner && owner->_hostPage && owner->_host.connected()) {
+      actions.push_back(rd::prefs::FocusAction(Id::kShareSystemAudio,
+          owner->_host.can_change_audio(), owner->_host.shares_audio(), [weakSelf] {
+            WRDLauncher* item = weakSelf;
+            if (item) {
+              [item->_window makeKeyAndOrderFront:nil];
+              [item->_window makeFirstResponder:item->_audio];
+            }
+          }));
+    }
+    return actions;
   });
   [_window center];
   [_window makeKeyAndOrderFront:nil];
@@ -672,6 +688,7 @@ NSTextField* Label(NSView* parent,
 }
 
 - (void)windowWillClose:(NSNotification*)note {
+  rd::prefs::SetActions({});
   [NSApp terminate:nil];
 }
 @end

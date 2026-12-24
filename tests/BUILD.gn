@@ -3,10 +3,48 @@ import("//remote_desktop/host/codec/mac_options.gni")
 
 import("//remote_desktop/host/win/h264/options.gni")
 
+# The build and test runner use the same inventory. Device probes stay opt-in.
+_suites = read_file("gtest_suites.json", "json")
+group("wrd_unittests") {
+  testonly = true
+  _quick = _suites.common
+  if (is_linux) {
+    _quick += _suites.linux
+  } else if (is_win) {
+    _quick += _suites.win
+  } else if (is_mac) {
+    _quick += _suites.mac
+  }
+  deps = []
+  foreach(t, _quick) {
+    deps += [ ":$t" ]
+  }
+}
+
+if (is_linux) {
+  group("wrd_ui_tests") {
+    testonly = true
+    deps = []
+    foreach(t, _suites.linux_ui) {
+      deps += [ ":$t" ]
+    }
+  }
+}
+
+executable("release_acceptance_test") {
+  testonly = true
+  sources = [ "release_acceptance_test.cc" ]
+  deps = [
+    "//base",
+    "//testing/gtest",
+  ]
+}
+
 executable("diagnostics_test") {
   testonly = true
   sources = [ "diagnostics_test.cc" ]
   deps = [ "//base", "//remote_desktop/shared:diagnostics", "//third_party/zlib/google:zip" ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 if (is_linux) {
@@ -15,6 +53,7 @@ if (is_linux) {
     sources = [ "gtk_support_test.cc" ]
     deps = [ "//base", "//remote_desktop/app/l10n", "//remote_desktop/app/support:notices" ]
     configs += [ "//remote_desktop:gtk3" ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -24,6 +63,7 @@ if (is_mac) {
     sources = [ "mac_support_test.mm" ]
     deps = [ "//base", "//remote_desktop/app/l10n", "//remote_desktop/app/support:notices" ]
     frameworks = [ "AppKit.framework" ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -43,6 +83,7 @@ if (is_mac || is_linux) {
       sources = [ "gtk_sharing_language_test.cc", "../host/linux/sharing_ui.cc", "../host/linux/sharing_ui.h" ]
       configs += [ "//remote_desktop:gtk3" ]
     }
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 }
 
@@ -54,6 +95,7 @@ if (is_linux || is_win) {
       "//base",
       "//remote_desktop/services/signaling",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 }
 
@@ -67,6 +109,7 @@ if (is_linux || is_mac) {
       "mac_launch_options_test.cc",
     ]
     deps = [ "//base", "//remote_desktop/app:shell" ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -77,6 +120,7 @@ executable("host_launcher_test") {
     "//base",
     "//remote_desktop/app:shell",
   ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 executable("viewer_launcher_test") {
@@ -86,21 +130,64 @@ executable("viewer_launcher_test") {
     "//base",
     "//remote_desktop/app:shell",
   ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 if (is_linux) {
+  executable("video_pacer_test") {
+    testonly = true
+    sources = [
+      "h264_pacing_probe.h",
+      "video_pacer_test.cc",
+    ]
+    deps = [
+      "//base",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
+  }
+
+  executable("ice_selection_test") {
+    testonly = true
+    sources = [
+      "../shared/ice_fallback.cc",
+      "../shared/ice_fallback.h",
+      "../shared/ice_selection.h",
+      "../shared/ice_timing.h",
+      "../shared/video_stats_sampler.cc",
+      "../shared/video_stats_sampler.h",
+      "ice_selection_test.cc",
+      "ice_timeout_test.cc",
+    ]
+    deps = [
+      "//base",
+      "//base/test:test_support",
+      "//remote_desktop/shared:runtime",
+      "//testing/gmock",
+      "//testing/gtest",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+  }
+
   executable("host_video_test") {
     testonly = true
     sources = [
       "../shared/host_video.cc",
       "../shared/host_video.h",
+      "../shared/ice_timing.h",
+      "../shared/video_senders.h",
+      "av1_repeat_trial.h",
       "host_video_test.cc",
+      "video_senders_test.cc",
     ]
     deps = [
       "//base",
       "//remote_desktop/shared:runtime",
       "//remoting/protocol",
+      "//testing/gmock",
+      "//third_party/webrtc_overrides:webrtc_component",
     ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -108,12 +195,14 @@ executable("video_feedback_test") {
   testonly = true
   sources = [ "video_feedback_test.cc" ]
   deps = [ "//remote_desktop/shared:video_rate" ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 executable("adaptive_video_test") {
   testonly = true
   sources = [ "adaptive_video_test.cc" ]
   deps = [ "//remote_desktop/shared:video_rate" ]
+  deps += [ "//testing/gtest" ]
 }
 
 executable("video_rate_replay_test") {
@@ -124,6 +213,7 @@ executable("video_rate_replay_test") {
     "//remote_desktop/shared:diagnostics",
     "//remote_desktop/shared:video_rate",
   ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 executable("desktop_core_test") {
@@ -134,6 +224,7 @@ executable("desktop_core_test") {
     "//remote_desktop/shared:invitation",
     "//remote_desktop/viewer:viewport",
   ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
 
 if (is_mac) {
@@ -145,12 +236,17 @@ if (is_mac) {
       "//remote_desktop/shared:upload",
     ]
     frameworks = [ "AppKit.framework" ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("mac_host_clipboard_test") {
     testonly = true
     sources = [ "mac_host_clipboard_test.mm" ]
+    sources += [ "../host/text_clipboard.cc", "../host/text_clipboard.h" ]
     deps = [
+      "//testing/gtest",
+      "//remote_desktop/app/settings",
+      "//remote_desktop/viewer:text_clipboard",
       "//base",
       "//remoting/base",
       "//remoting/host:clipboard",
@@ -169,15 +265,18 @@ if (is_mac) {
       "//third_party/webrtc_overrides:webrtc_component",
     ]
     frameworks = [ "AppKit.framework", "QuartzCore.framework" ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("mac_viewer_disconnect_test") {
     testonly = true
     sources = [
+      "mac_app_test_main.cc",
       "mac_launcher_controls.h",
       "mac_viewer_disconnect_test.mm",
     ]
     deps = [
+      "//testing/gtest",
       "//base",
       "//remote_desktop/app:mac_launcher",
       "//remote_desktop/shared:runtime",
@@ -190,10 +289,12 @@ if (is_mac) {
   executable("mac_host_launcher_test") {
     testonly = true
     sources = [
+      "mac_app_test_main.cc",
       "mac_launcher_controls.h",
       "mac_host_launcher_test.mm",
     ]
     deps = [
+      "//testing/gtest",
       "//base",
       "//remote_desktop/app:mac_launcher",
       "//remote_desktop/shared:runtime",
@@ -215,15 +316,18 @@ if (is_mac) {
       "//third_party/webrtc_overrides:webrtc_component",
     ]
     frameworks = [ "Accelerate.framework" ]
+    deps += [ "//testing/gtest" ]
   }
 
   executable("mac_host_permissions_test") {
     testonly = true
     sources = [
+      "mac_app_test_main.cc",
       "mac_launcher_controls.h",
       "mac_host_permissions_test.mm",
     ]
     deps = [
+      "//testing/gtest",
       "//base",
       "//remote_desktop/app:mac_launcher",
       "//remote_desktop/shared:runtime",
@@ -245,6 +349,7 @@ if (is_mac || is_win) {
     if (is_mac) {
       deps += [ "//remoting/codec:encoder" ]
     }
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -259,6 +364,7 @@ if (is_win || is_linux || is_mac) {
       "//third_party/icu:icui18n",
       "//url",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("data_channel_test") {
@@ -272,13 +378,16 @@ if (is_win || is_linux || is_mac) {
       "//remoting/protocol",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("upload_peer_test") {
     testonly = true
     sources = [ "upload_peer_test.cc" ]
     deps = [
+      "//testing/gtest",
       "//base",
+      "//crypto",
       "//remote_desktop:session_icu",
       "//remote_desktop/shared:upload",
       "//remote_desktop/shared:upload_proto",
@@ -298,6 +407,7 @@ if (is_win || is_linux || is_mac) {
       "//remoting/proto",
       "//remoting/protocol",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 }
 
@@ -319,6 +429,7 @@ if (is_win || is_linux) {
     } else {
       configs += [ "//remote_desktop:gtk3" ]
     }
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -333,6 +444,23 @@ if (is_win) {
       "//remoting/host/win:dpi_aware_exe_manifest",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
+  }
+
+  executable("win_settings_test") {
+    testonly = true
+    sources = [
+      "win_settings_test.cc",
+      "win_sharing.rc",
+      "../host/win/sharing_bar.cc",
+      "../host/win/sharing_bar.h",
+    ]
+    deps = [
+      "//base",
+      "//remote_desktop/app/l10n",
+      "//remoting/host/win:dpi_aware_exe_manifest",
+    ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("win_upload_test") {
@@ -348,6 +476,7 @@ if (is_win) {
       "//remoting/host/file_transfer",
       "//remoting/host/win:dpi_aware_exe_manifest",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("win_clipboard_test") {
@@ -358,6 +487,7 @@ if (is_win) {
       "//remote_desktop/viewer:text_clipboard",
     ]
     libs = [ "user32.lib" ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("win_viewer_launcher_fixture") {
@@ -425,6 +555,7 @@ if (is_win) {
       "gdi32.lib",
       "user32.lib",
     ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -464,6 +595,7 @@ if (is_linux) {
       "//remote_desktop/shared:gtk_conversation",
       "//remote_desktop/shared:upload",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("gtk_viewer_paint_test") {
@@ -474,6 +606,7 @@ if (is_linux) {
       "//base",
       "//remote_desktop/viewer:gtk_viewer_paint",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
   executable("wayland_input_queue_test") {
@@ -484,6 +617,7 @@ if (is_linux) {
       "//base",
       "//remote_desktop/host/linux:wayland_input_queue",
     ]
+    deps += [ "//testing/gtest" ]
   }
 
   executable("gtk_viewer_input_test") {
@@ -495,6 +629,7 @@ if (is_linux) {
       "//remote_desktop/viewer:gtk_viewer_input",
       "//remoting/protocol",
     ]
+    deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 }
 
@@ -517,6 +652,7 @@ if (is_win && wrd_windows_h264) {
       "//remoting/codec:encoder",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -539,11 +675,13 @@ if ((is_mac && wrd_mac_hardware_encoding) || (is_linux && wrd_linux_hardware_enc
       "//third_party/webrtc_overrides:webrtc_component",
     ]
     if (is_mac) {
+      sources += [ "h264_stop_check.h" ]
       deps += [ "//remote_desktop/viewer/mac/codec:decoder" ]
       frameworks = [ "VideoToolbox.framework" ]
     } else {
       deps += [ "//remote_desktop/viewer/linux/codec:decoder" ]
     }
+    deps += [ "//testing/gtest" ]
   }
 }
 
@@ -576,10 +714,76 @@ if (is_mac || is_linux) {
       "posix_audio_device_test.cc",
     ]
     deps = [
+      "//testing/gtest",
       "//remote_desktop/shared:runtime",
       "//remote_desktop/shared:session_audio_manager",
       "//remoting/proto",
       "//remoting/protocol",
+    ]
+  }
+}
+
+executable("preferences_test") {
+  testonly = true
+  sources = [ "preferences_test.cc" ]
+  deps = [ "//base", "//remote_desktop/app/settings" ]
+  deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
+}
+
+if (is_linux) {
+  executable("audio_consent_test") {
+    testonly = true
+    sources = [
+      "../host/system_audio.cc",
+      "audio_consent_test.cc",
+    ]
+    deps = [
+      "//base",
+      "//remoting/proto",
+      "//remoting/protocol",
+    ]
+    deps += [ "//testing/gtest" ]
+  }
+
+  executable("preferences_editor_peer") {
+    testonly = true
+    sources = [ "preferences_editor_peer.cc" ]
+    deps = [ "//base", "//remote_desktop/app/l10n" ]
+    configs += [ "//remote_desktop:gtk3" ]
+  }
+
+  action("prepare_timer_test") {
+    testonly = true
+    script = "../host/prepare_continue.py"
+    inputs = [
+      "//remoting/host/continue_window.h",
+      "//remoting/host/continue_window.cc",
+    ]
+    outputs = [ "$target_gen_dir/continue_controller.inc" ]
+    args = [ "--timer-test" ] + rebase_path(inputs + outputs, root_build_dir)
+  }
+
+  executable("continue_timer_test") {
+    testonly = true
+    sources = [
+      "../host/session_files.cc",
+      "../host/session_files.h",
+      "continue_timer_test.cc",
+    ]
+    deps = [
+      ":prepare_timer_test",
+      "//base/test:test_support",
+      "//testing/gtest",
+      "//testing/gmock",
+      "//base",
+      "//remote_desktop:session_icu",
+      "//remote_desktop/app/settings",
+      "//remote_desktop/shared:runtime",
+      "//remote_desktop/shared:upload",
+      "//remote_desktop/shared:upload_proto",
+      "//remoting/base",
+      "//remoting/host:common",
+      "//remoting/proto",
     ]
   }
 }

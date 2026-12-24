@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/linux/wayland_clipboard.h"
 
 #include <gio/gunixfdlist.h>
@@ -101,6 +102,7 @@ void WaylandClipboard::CancelRead() {
 }
 
 void WaylandClipboard::Write(std::string text) {
+  if (!prefs::Session().receive_text()) return;
   CancelRead();
   owned_ = std::make_shared<const std::string>(std::move(text));
   GVariantBuilder options;
@@ -112,6 +114,7 @@ void WaylandClipboard::Write(std::string text) {
 }
 
 void WaylandClipboard::OwnerChanged(GVariant* options) {
+  if (!prefs::Session().send_text()) return;
   CancelRead();
   gboolean ours = FALSE;
   g_variant_lookup(options, "session_is_owner", "b", &ours);

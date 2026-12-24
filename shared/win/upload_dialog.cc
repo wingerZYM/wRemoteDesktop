@@ -171,10 +171,20 @@ class Dialog final : public UploadDialog {
       }
       case WM_TIMER:
         if (stop_) {
-          if (picker_)
-            picker_->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
-          else
+          if (picker_) {
+            // Close() can report success without ending Show() during shell
+            // initialization. Let the modal loop process a normal close once
+            // its own window is visible. The timer retries until Show exits.
+            HWND popup = GetWindow(hwnd, GW_ENABLEDPOPUP);
+            if (popup && popup != hwnd && GetWindow(popup, GW_OWNER) == hwnd &&
+                GetWindowThreadProcessId(popup, nullptr) ==
+                    GetCurrentThreadId() &&
+                IsWindowVisible(popup)) {
+              PostMessageW(popup, WM_CLOSE, 0, 0);
+            }
+          } else {
             DestroyWindow(hwnd);
+          }
         } else if (approved_ && !picker_) {
           auto bytes = bytes_.load();
           auto size = size_.load();

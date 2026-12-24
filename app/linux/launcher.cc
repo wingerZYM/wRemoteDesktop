@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/editor.h"
 #include "remote_desktop/app/linux/launcher.h"
 
 #include <gtk/gtk.h>
@@ -736,6 +737,17 @@ int RunLinuxLauncher(bool start_host, bool fixed_role) {
   app.local_controls =
       app.wayland == !!GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default());
   Build(app);
+  prefs::SetActions([&app] {
+    prefs::Actions actions;
+    if (app.host_page && app.host.connected()) {
+      actions.push_back(prefs::FocusAction(Id::kShareSystemAudio,
+          app.local_controls && app.host.can_change_audio(), app.host.shares_audio(), [&app] {
+            gtk_window_present(GTK_WINDOW(app.window));
+            gtk_widget_grab_focus(app.audio);
+          }));
+    }
+    return actions;
+  });
   if (start_host)
     Start(app, true);
   else
@@ -748,6 +760,7 @@ int RunLinuxLauncher(bool start_host, bool fixed_role) {
       },
       &app);
   gtk_main();
+  prefs::SetActions({});
   g_source_remove(tick);
   gtk_widget_destroy(app.window);
   return 0;

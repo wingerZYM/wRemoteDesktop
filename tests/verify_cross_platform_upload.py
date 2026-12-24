@@ -1,4 +1,4 @@
-"""Exercise two upload_peer_test builds on Linux or across Windows and WSL."""
+"""Exercise concurrent transfer and chat, or drive Windows and WSL peers."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -6,9 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-
-FILES = ("success", "empty", "reject", "cancel-send", "cancel-receive", "disconnect", "collision")
-CHAT = ("chat", "chat-legacy")
+from run_gtests import CHAT, FILES
 
 
 def transfer(first, second, wsl, reverse, case):
@@ -43,10 +41,11 @@ def run(first, second, wsl, rounds):
             print(json.dumps(dict(event="failed", case=case, sender=int(reverse))), flush=True)
             raise
 
-    for reverse in (False, True):
-        for case in (*FILES, *CHAT):
-            check(reverse, case)
-            print(json.dumps(dict(event="passed", case=case, sender=int(reverse))), flush=True)
+    if wsl:
+        for reverse in (False, True):
+            for case in (*FILES, *CHAT):
+                check(reverse, case)
+                print(json.dumps(dict(event="passed", case=case, sender=int(reverse))), flush=True)
     # Independent ordered pipes. This tests concurrent protocol handlers,
     # not two streams sharing a real WebRTC connection.
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -72,5 +71,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.concurrent_rounds < 0:
         parser.error("Negative round count")
+    if args.local_peer and not args.concurrent_rounds:
+        parser.error("Use run_gtests.py --suite peers for the serial Linux matrix")
     run((args.win_peer or args.local_peer).resolve(strict=True), args.linux_peer,
         args.win_peer is not None, args.concurrent_rounds)
