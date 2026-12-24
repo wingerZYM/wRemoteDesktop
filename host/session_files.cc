@@ -1,16 +1,21 @@
 #include "remote_desktop/host/session_files.h"
 
 #include <atomic>
-#include "base/task/bind_post_task.h"
 
 #include "base/functional/bind.h"
+#include "base/task/bind_post_task.h"
 #include "base/threading/sequence_local_storage_slot.h"
+#include "remote_desktop/host/manual_control.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remoting/protocol/input_event_tracker.h"
+#include "remoting/protocol/input_filter.h"
 
 namespace remote_desktop {
 namespace {
 std::atomic_bool host_send_ready{false};
 struct WindowCommands {
+  const void* owner = nullptr;
+  std::shared_ptr<HostInputPause> inputs;
   scoped_refptr<base::SequencedTaskRunner> input;
   Upload::DialogFactory dialogs;
   base::WeakPtr<HostSessionFiles> peer;
@@ -25,8 +30,67 @@ WindowCommands& Commands() {
 HostInputPause::HostInputPause(base::RepeatingCallback<void(bool)> apply)
     : apply_(std::move(apply)) {}
 HostInputPause::~HostInputPause() = default;
+
+void HostInputPause::Gate(remoting::protocol::InputEventTracker& tracker,
+                          remoting::protocol::InputFilter& filter, bool paused) {
+  if (paused)
+    tracker.ReleaseAll();
+  filter.set_enabled(!paused);
+}
+
+void HostInputPause::Install(const void* owner,
+                             base::RepeatingCallback<void(bool)> apply) {
+  auto& commands = Commands();
+  commands.owner = owner;
+  commands.inputs = std::make_shared<HostInputPause>(std::move(apply));
+  ManualControl::Get().Bind(base::BindPostTaskToCurrentDefault(
+      base::BindRepeating(&HostInputPause::Manual,
+                          commands.inputs->weak_.GetWeakPtr())));
+}
+
+void HostInputPause::Uninstall(const void* owner) {
+  auto& commands = Commands();
+  if (commands.owner != owner)
+    return;
+  ManualControl::Get().Bind({});
+  commands.inputs->weak_.InvalidateWeakPtrs();
+  commands.inputs.reset();
+  commands.owner = nullptr;
+}
+
+std::shared_ptr<HostInputPause> HostInputPause::Current() {
+  return Commands().inputs;
+}
+
+void HostInputPause::Apply() {
+  // Chromium's continue prompt separately gates the upstream input filter.
+  const bool paused = manual_ || editing_ || file_;
+  if (applied_ != paused) {
+    applied_ = paused;
+    apply_.Run(paused);
+  }
+}
+
+void HostInputPause::Manual(bool paused) {
+  manual_ = paused;
+  Apply();
+  if (notify_)
+    notify_.Run(manual_);
+}
+
+void HostInputPause::Notify(base::RepeatingCallback<void(bool)> notify) {
+  notify_ = std::move(notify);
+  if (notify_)
+    notify_.Run(manual_);
+}
+
 HostChat::HostChat(std::shared_ptr<HostInputPause> inputs)
     : inputs_(std::move(inputs)) {
+  inputs_->Notify(base::BindRepeating(
+      [](base::WeakPtr<HostChat> chat, bool paused) {
+        if (chat)
+          chat->channel_.SetHostPaused(paused);
+      }, weak_.GetWeakPtr()));
   Conversation::Get().SetFocusHandler(base::BindPostTaskToCurrentDefault(
       base::BindRepeating(
           [](base::WeakPtr<HostChat> chat, bool editing) {
@@ -38,6 +102,7 @@ HostChat::HostChat(std::shared_ptr<HostInputPause> inputs)
 HostChat::~HostChat() {
   weak_.InvalidateWeakPtrs();
   Conversation::Get().SetFocusHandler({});
+  inputs_->Notify({});
   inputs_->Editing(false);
 }
 void HostChat::Receive(const std::string& name,

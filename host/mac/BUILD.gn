@@ -56,9 +56,15 @@ action("prepare_lifetime") {
 }
 
 source_set("session_files") {
-  sources = [ "../session_files.cc", "../session_files.h" ]
+  sources = [
+    "../manual_control.cc",
+    "../manual_control.h",
+    "../session_files.cc",
+    "../session_files.h",
+  ]
   deps = [
     "//base",
+    "//remoting/protocol",
     "//remote_desktop/shared:runtime",
     "//remote_desktop/shared:upload",
   ]

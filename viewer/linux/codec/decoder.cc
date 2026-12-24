@@ -434,7 +434,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
       if (av1) {
         sw = std::make_unique<SoftwareAv1>(std::move(sw));
       } else if (!format.IsSameCodec(DesktopH264Format())) {
-        return sw;
+        return TrackVp9Decoder(format, std::move(sw));
       }
     }
     return webrtc::CreateVideoDecoderSoftwareFallbackWrapper(

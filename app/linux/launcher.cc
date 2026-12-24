@@ -320,6 +320,8 @@ void Start(Launcher& app, bool host) {
   const auto attempt = host ? app.host.Start() : app.viewer.Start();
   if (!attempt)
     return;
+  if (host)
+    app.viewer.ResetForHosting();
   if (host && !app.host_page)
     gtk_entry_set_text(GTK_ENTRY(app.entry), "");
   app.host_page = host;
@@ -516,7 +518,8 @@ void WireActions(Launcher& app) {
       G_CALLBACK(+[](GtkButton*, Launcher* app) { Start(*app, true); }), &app);
   g_signal_connect(
       app.entry, "changed", G_CALLBACK(+[](GtkEditable*, Launcher* app) {
-        app->notice = Id::kEmpty;
+        if (app->notice != Id::kSaveUnconfirmed)
+          app->notice = Id::kEmpty;
         app->viewer.InputChanged(gtk_entry_get_text(GTK_ENTRY(app->entry)));
         Render(*app);
       }),

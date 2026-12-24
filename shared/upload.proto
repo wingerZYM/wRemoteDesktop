@@ -11,6 +11,11 @@ message UploadPacket {
     remoting.protocol.FileTransfer file = 1;
     uint64 received_bytes = 2;
   }
+
+  // Offered on metadata, accepted on the initial received_bytes=0 only.
+  // Absence in either direction keeps the original single-chunk protocol.
+  // Each subsequent credit still acknowledges exactly one completed write.
+  optional uint32 window_chunks = 3 [default = 1];
 }
 
 // One reliable bidirectional channel per authenticated support session.
@@ -22,5 +27,7 @@ message ChatPacket {
     // Optional, bounded, allowlisted performance report. It has no chat id and
     // does not participate in message acknowledgements or unread counts.
     string diagnostics = 4;
+    // Host to Viewer indicator only. It never grants or requests control.
+    bool input_paused = 5;
   }
 }

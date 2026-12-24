@@ -404,7 +404,8 @@ class App {
         if (HIWORD(wp) == EN_CHANGE) {
           if (!self->is_host_ && self->launcher_.input_enabled()) {
             self->launcher_.InputChanged(self->InvitationText());
-            self->Text(self->launcher_.message());
+            if (self->status_.id != Id::kSaveUnconfirmed)
+              self->Text(self->launcher_.message());
           }
           self->Buttons();
         }
@@ -775,7 +776,7 @@ class App {
     Buttons();
   }
   void Event(std::string_view line) {
-    if (Stopping()) {
+    if (Stopping() && !line.starts_with("UPLOAD_")) {
       return;
     }
     if (line.starts_with("AUDIO_")) {
@@ -870,6 +871,14 @@ class App {
       Text(Id::kFileReceived);
     } else if (line == "UPLOAD_CANCELED") {
       Text(Id::kFileCanceled);
+    } else if (line == "UPLOAD_UNCONFIRMED") {
+      Text(Id::kSaveUnconfirmed);
+    } else if (line == "UPLOAD_READ_FAILED") {
+      Text(Id::kReadFailed);
+    } else if (line == "UPLOAD_WRITE_FAILED") {
+      Text(Id::kWriteFailed);
+    } else if (line == "UPLOAD_SAVE_FAILED") {
+      Text(Id::kSaveFailed);
     } else if (line == "UPLOAD_ERROR") {
       Text(Id::kFileFailed);
     } else if (line == "UPLOAD_DISCONNECTED") {

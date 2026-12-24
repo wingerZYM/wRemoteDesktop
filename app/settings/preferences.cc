@@ -29,7 +29,12 @@
 namespace remote_desktop::prefs {
 namespace {
 constexpr int kSchema = 1;
-constexpr std::array<int, 3> kMinutes{15, 30, 60};
+constexpr std::array<int, kUnlimitedReminder> kMinutes{15, 30, 60};
+// Old clients ignore this key and default to 30 minutes if no interval is set.
+constexpr char kUnlimitedKey[] = "host.unlimitedSharing";
+// A new string in codecPreference would invalidate the whole file on downgrade.
+// Write only this key when VP9 is preferred. Older readers default to Auto.
+constexpr char kVp9Key[] = "viewer.preferVp9";
 constexpr std::array<int, 5> kRates{0, 2000000, 5000000, 10000000, 20000000};
 constexpr std::array<const char*, 3> kRenderers{"auto", "d2d", "gdi"};
 constexpr std::array<const char*, 4> kViewports{"default", "auto", "fit",
@@ -71,7 +76,8 @@ base::Value Encode(Field key, int choice) {
       return base::Value(choice != 0);
   }
 }
-constexpr std::array<int, kCount> kOptions{3, 3, 2, 2, 3, 5, 2, 3, 4, 4, 2};
+constexpr std::array<int, kCount> kOptions{
+    3, kUnlimitedReminder + 1, 2, 2, kPreferVP9 + 1, 5, 2, 3, 4, 4, 2};
 
 Snapshot Unavailable(Result reason) {
   Snapshot s;
@@ -163,14 +169,29 @@ Snapshot Read(const base::FilePath& dir) {
     if (!value) {
       continue;
     }
+    // New choices have separate opt-in keys outside the original enums.
+    const int count = kOptions.at(i) - (key == kReminder || key == kCodec);
     int n = 0;
-    while (n < kOptions.at(i) && Encode(key, n) != *value) {
+    while (n < count && Encode(key, n) != *value) {
       ++n;
     }
-    if (n == kOptions.at(i)) {
+    if (n == count) {
       return Unavailable(Result::kInvalid);
     }
     result.values[key] = n;
+  }
+  for (auto key : {kReminder, kCodec}) {
+    const auto* opt_in = data->FindByDottedPath(
+        key == kReminder ? kUnlimitedKey : kVp9Key);
+    if (!opt_in)
+      continue;
+    if (!opt_in->is_bool())
+      return Unavailable(Result::kInvalid);
+    if (opt_in->GetBool()) {
+      if (data->FindByDottedPath(kKeys.at(key)))
+        return Unavailable(Result::kInvalid);
+      result.values[key] = key == kReminder ? kUnlimitedReminder : kPreferVP9;
+    }
   }
   return result;
 }
@@ -198,8 +219,14 @@ Result Save(const Values& original,
         disk.values[key] != draft[key]) {
       return Result::kConflict;
     }
-    data.SetByDottedPath(kKeys.at(i),
-                         Encode(key, changed ? draft[key] : disk.values[key]));
+    const int choice = changed ? draft[key] : disk.values[key];
+    if (key == kReminder && choice == kUnlimitedReminder) {
+      data.SetByDottedPath(kUnlimitedKey, true);
+    } else if (key == kCodec && choice == kPreferVP9) {
+      data.SetByDottedPath(kVp9Key, true);
+    } else {
+      data.SetByDottedPath(kKeys.at(i), Encode(key, choice));
+    }
   }
   std::string json;
   base::FilePath tmp;
@@ -289,7 +316,9 @@ void InitializeSession(bool host) {
   ApplyVideo(Session(), host, command);
 }
 int ReminderMinutes(int choice) {
-  return choice >= 0 && choice < 3 ? kMinutes.at(choice) : 30;
+  if (choice == kUnlimitedReminder)
+    return 0;
+  return choice >= 0 && choice < kUnlimitedReminder ? kMinutes.at(choice) : 30;
 }
 bool ApproveSharing(int choice) {
   // One Host per session child. The OS releases the read lock on child exit.

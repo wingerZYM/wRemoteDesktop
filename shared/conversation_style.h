@@ -49,6 +49,7 @@ void SyncConversationRows(const Conversation::View& previous,
       changed = previous.language != current.language ||
                 old->size != entry.size || old->text != entry.text ||
                 old->status != entry.status ||
+                old->can_reveal != entry.can_reveal ||
                 old->file_phase != entry.file_phase ||
                 old->progress_percent != entry.progress_percent || day != had_day ||
                 (day && previous.today != current.today) ||

@@ -620,7 +620,7 @@ class Factory final : public webrtc::VideoDecoderFactory {
       return std::make_unique<PreferredDecoder>(true, std::move(software),
                                                 lose_after_);
     }
-    return software;
+    return TrackVp9Decoder(format, std::move(software));
   }
 
  private:

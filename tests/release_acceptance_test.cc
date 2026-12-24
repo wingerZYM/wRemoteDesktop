@@ -2,6 +2,7 @@
 // checklist slot is independently discoverable in GTest's XML report.
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -124,6 +125,227 @@ class Interop : public testing::Test {
   const bool complete_;
 };
 
+// Each phase contains one matched pair, with all observations in local order.
+// Viewer ICE and FIRST_FRAME share a clock. Only cross-clock comparisons need
+// the sum of both error bounds. A zero during takeover is diagnostic evidence.
+struct Playback {
+  int startup = 0;
+  int changes = 0;
+  int zeros = 0;
+  int before = 0;
+  int after = 0;
+  int takeover_ms = 0;
+  int positive_ms = 0;
+
+  std::string_view Evaluate(const base::Value& input) {
+    if (!input.is_dict()) {
+      return "invalid input";
+    }
+    const auto& row = input.GetDict();
+    const int64_t first = row.FindInt("first").value_or(-1);
+    const int64_t error = row.FindInt("error").value_or(-1);
+    const int64_t loss = row.FindInt("loss").value_or(-1);
+    const auto* phases = row.FindList("phases");
+    if (!phases || first < 0 || error < 0 ||
+        (loss >= 0 && loss <= first + error)) {
+      return "missing first frame or uncertain timing";
+    }
+    int64_t host = -1, viewer = -1;
+    bool relay = false;
+    size_t initial = 0;
+    for (const auto& value : *phases) {
+      if (!value.is_dict()) {
+        return "missing ICE pair";
+      }
+      const auto& pair = value.GetDict();
+      const int64_t h = pair.FindInt("host").value_or(-1);
+      const int64_t v = pair.FindInt("viewer").value_or(-1);
+      auto route = pair.FindBool("relay");
+      if (!route || h < 0 || v < 0 ||
+          (host >= 0 && (h <= host || v <= viewer || h <= viewer + error ||
+                         v <= host + error))) {
+        return "uncertain ICE order";
+      }
+      // Millisecond truncation may tie a Viewer selection and FIRST_FRAME.
+      const auto before_frame = pair.FindBool("viewer_before");
+      if (v == first && !before_frame.has_value()) {
+        return "unknown Viewer event order";
+      }
+      const bool precedes = v == first ? *before_frame : v < first;
+      if (h + error < first && precedes) {
+        if (host >= 0 && *route != relay) {
+          ++startup;
+        }
+        ++initial;
+      } else if (h - error > first && !precedes) {
+        if (!initial || (loss >= 0 && std::min(h, v) <= loss + error)) {
+          return "missing initial playback or premature change";
+        }
+        if (*route != relay) {
+          ++changes;
+        }
+      } else {
+        return "ICE straddles first frame";
+      }
+      host = h;
+      viewer = v;
+      relay = *route;
+    }
+    if (!initial || changes != 1 || phases->size() != initial + 1) {
+      return "expected one in-session transition";
+    }
+    if (loss >= 0 && !relay) {
+      return "expected direct to TURN after UDP loss";
+    }
+    if (loss >= 0) {
+      takeover_ms = std::max(host, viewer) - loss;
+    }
+
+    int64_t epoch = 0;
+    for (bool post : {false, true}) {
+      const auto& phase = (*phases)[initial - 1 + post].GetDict();
+      const auto* samples = phase.FindList("samples");
+      const auto* paints = phase.FindList("paints");
+      if (!samples || !paints) {
+        return "missing samples";
+      }
+      const int64_t h = *phase.FindInt("host");
+      const int64_t v = *phase.FindInt("viewer");
+      const int64_t until = loss >= 0 ? loss : std::min(host, viewer);
+      int64_t start = -1;
+      int64_t previous = h;
+      for (const auto& sample : *samples) {
+        if (!sample.is_list() || sample.GetList().size() != 2 ||
+            !sample.GetList()[0].is_int() || !sample.GetList()[1].is_int()) {
+          return "invalid Host sample";
+        }
+        const int64_t at = sample.GetList()[0].GetInt();
+        const int64_t next = sample.GetList()[1].GetInt();
+        if (at <= previous || (!post && at >= host) || next <= 0 ||
+            (epoch && next != epoch + (post && previous == h))) {
+          return "discontinuous Host route";
+        }
+        epoch = next;
+        previous = at;
+        if (start < 0 && at > std::max(h, v) + error) {
+          start = at;
+        }
+      }
+      if (start < 0) {
+        return "no confirmed Host sample";
+      }
+      previous = v;
+      for (const auto& paint : *paints) {
+        if (!paint.is_list() || paint.GetList().size() != 2 ||
+            !paint.GetList()[0].is_int() || !paint.GetList()[1].is_bool()) {
+          return "invalid Viewer sample";
+        }
+        const int64_t at = paint.GetList()[0].GetInt();
+        const bool positive = paint.GetList()[1].GetBool();
+        if (at <= previous || (!post && at >= viewer)) {
+          return "unordered Viewer samples";
+        }
+        previous = at;
+        if (at < first) {
+          continue;
+        }
+        if (!positive) {
+          ++zeros;
+        }
+        if (post && loss >= 0 && !positive_ms && positive &&
+            at > std::max(h, v) + error) {
+          positive_ms = at - loss;
+        }
+        if ((!post && at + error >= until) || at <= start + 5000 + error) {
+          continue;
+        }
+        if (!positive) {
+          return "zero receive or paint outside transition";
+        }
+        ++(post ? after : before);
+      }
+    }
+    return before && after ? "" : "missing sustained playback";
+  }
+};
+
+base::Value PlaybackExample() {
+  return std::move(*base::JSONReader::Read(R"({
+    "first":120,"error":20,"loss":6000,"phases":[
+      {"host":1,"viewer":2,"relay":true},
+      {"host":90,"viewer":119,"relay":false,
+       "samples":[[150,1]],"paints":[[5171,true]]},
+      {"host":6200,"viewer":6100,"relay":true,
+       "samples":[[6300,2]],"paints":[[6150,false],[11321,true]]}]})",
+                                           base::JSON_PARSE_RFC));
+}
+
+TEST(PlaybackRoute, OnlyPostFrameTransitionCounts) {
+  Playback result;
+  EXPECT_EQ(result.Evaluate(PlaybackExample()), "");
+  EXPECT_EQ(result.startup, 1);
+  EXPECT_EQ(result.changes, 1);
+  EXPECT_EQ(result.zeros, 1);
+  EXPECT_EQ(result.before, 1);
+  EXPECT_EQ(result.after, 1);
+}
+
+TEST(PlaybackRoute, LocalEventOrderBreaksTimestampTie) {
+  auto value = PlaybackExample();
+  auto& pair = (*value.GetDict().FindList("phases"))[1].GetDict();
+  pair.Set("viewer", 120);
+  pair.Set("viewer_before", true);
+  EXPECT_EQ(Playback().Evaluate(value), "");
+  pair.Set("viewer_before", false);
+  EXPECT_NE(Playback().Evaluate(value), "");
+}
+
+TEST(PlaybackRoute, MissingOrAmbiguousBoundary) {
+  auto value = PlaybackExample();
+  auto& row = value.GetDict();
+  for (int first : {100, 119, 6150, 6300}) {
+    row.Set("first", first);
+    row.Remove("loss");
+    EXPECT_NE(Playback().Evaluate(value), "");
+  }
+  row.Remove("first");
+  EXPECT_NE(Playback().Evaluate(value), "");
+}
+
+TEST(PlaybackRoute, ExtraSwitchIsNotFoldedIntoRecovery) {
+  auto value = PlaybackExample();
+  auto& phases = *value.GetDict().FindList("phases");
+  auto extra = phases[1].Clone();
+  extra.GetDict().Set("host", 12000);
+  extra.GetDict().Set("viewer", 12100);
+  phases.Append(std::move(extra));
+  Playback result;
+  EXPECT_NE(result.Evaluate(value), "");
+  EXPECT_EQ(result.changes, 2);
+}
+
+TEST(PlaybackRoute, RejectStaleOrMissingMediaAndSkippedEpoch) {
+  for (int i = 0; i < 4; ++i) {
+    auto value = PlaybackExample();
+    auto& phases = *value.GetDict().FindList("phases");
+    auto& phase = phases[2].GetDict();
+    auto& tick = (*phase.FindList("paints"))[1].GetList();
+    if (i == 0) {
+      tick[0] = base::Value(11320);  // Exactly five seconds plus uncertainty.
+    }
+    if (i == 1) {
+      tick[1] = base::Value(false);
+    }
+    if (i == 2) {
+      (*phase.FindList("samples"))[0].GetList()[1] = base::Value(3);
+    }
+    if (i == 3) {
+      phases[1].GetDict().Remove("paints");
+    }
+    EXPECT_NE(Playback().Evaluate(value), "");
+  }
+}
+
 // Independent of R3. A failed sender update or an incomplete switch must
 // remain visible even when the corresponding field slot is still pending.
 class Network : public testing::Test {
@@ -135,6 +357,24 @@ class Network : public testing::Test {
     const auto& row = row_.GetDict();
     if (name_ == "Missing")
       GTEST_SKIP() << "No reviewed network observations";
+    if (name_.starts_with("playback_")) {
+      Playback result;
+      auto reason = result.Evaluate(row_);
+      if (const auto* digest = row.FindString("receipt")) {
+        RecordProperty("receipt", *digest);
+      }
+      RecordProperty("startup_changes", result.startup);
+      RecordProperty("session_changes", result.changes);
+      RecordProperty("zero_samples", result.zeros);
+      RecordProperty("fresh_before", result.before);
+      RecordProperty("fresh_after", result.after);
+      if (row.FindInt("loss")) {
+        RecordProperty("takeover_ms", result.takeover_ms);
+        RecordProperty("first_positive_ms", result.positive_ms);
+      }
+      EXPECT_TRUE(reason.empty()) << reason;
+      return;
+    }
     if (name_.starts_with("switch_")) {
       if (const auto* reason = row.FindString("reason")) {
         RecordProperty("reason", *reason);
@@ -267,9 +507,11 @@ bool RegisterEvidence() {
 
 int main(int argc, char** argv) {
   testing::InitGoogleTest(&argc, argv);
-  if (argc != 1 &&
-      (argc != 2 || std::string_view(UNSAFE_BUFFERS(argv[1])) != "--evidence" ||
-       !RegisterEvidence())) {
+  const std::string_view mode = argc == 2 ? UNSAFE_BUFFERS(argv[1]) : "";
+  std::string extra;
+  if (argc != 1 && !(mode == "--evidence" && RegisterEvidence()) &&
+      !(mode == "--network" && RegisterNetwork() && !(std::cin >> extra) &&
+        std::cin.eof())) {
     std::cerr << "Invalid or incomplete release evidence\n";
     return 1;
   }

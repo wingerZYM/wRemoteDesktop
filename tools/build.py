@@ -2,6 +2,7 @@
 """Build and package the desktop clients from their matching Chromium checkout."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import build_cache
 
 
 PLATFORMS = ("win-x64", "linux-x64", "mac-arm64", "mac-x64")
@@ -73,11 +75,13 @@ def compile_clients(src, output, target, options):
     suffix = ".exe" if system == "Windows" else ""
     gn = tool(src / "buildtools" / HOST_TOOLS[system] / ("gn" + suffix))
     ninja = options.ninja or tool(src / "third_party/ninja" / ("ninja" + suffix))
-    filters = ["--root-pattern=//remote_desktop:clients"]
+    pattern = "/*" if options.profile == "test" else ":clients"
+    filters = ["--root-pattern=//remote_desktop" + pattern]
     subprocess.run([gn, "gen", output, "--fail-on-unused-args", "--root-target=//remote_desktop",
                     *filters, "--args=" + " ".join(args)], cwd=src, env=env, check=True)
     limit = ["-j", str(options.jobs)] if options.jobs else []
-    subprocess.run([ninja, "-C", output, *limit, CLIENT], cwd=src, env=env, check=True)
+    targets = (options.test_target or ["wrd_unittests"]) if options.profile == "test" else [CLIENT]
+    subprocess.run([ninja, "-C", output, *limit, *targets], cwd=src, env=env, check=True)
     return gn, ninja
 
 
@@ -157,11 +161,16 @@ def main():
                         help="enable VideoToolbox (default)")
     parser.add_argument("--windows-hardware-encoding", "--windows-h264", action="store_true",
                         help="enable Windows hardware encoding and H.264 decoding (default)")
-    parser.add_argument("--platform", required=True, nargs="+", choices=PLATFORMS,
+    parser.add_argument("--profile", choices=build_cache.PROFILES, default="dev",
+                        help="reuse src/out/wrd-{dev,test,release} per checkout")
+    parser.add_argument("--test-target", action="append", help="Ninja test target (repeatable)")
+    parser.add_argument("--clean", action="store_true", help="preview managed cache removal")
+    parser.add_argument("--apply", action="store_true", help="execute --clean")
+    parser.add_argument("--platform", nargs="+", choices=PLATFORMS,
                         help="one or more targets, built in the supplied order")
     parser.add_argument("--src-root", type=Path, default=Path(__file__).absolute().parents[2],
                         help="Chromium src containing this checkout at remote_desktop")
-    parser.add_argument("--build-root", type=Path, help="GN outputs (default: src/out/wrd-build)")
+    parser.add_argument("--build-root", type=Path, help="custom GN outputs, excluded from managed cleanup")
     parser.add_argument("--dist-dir", type=Path, help="packages (default: remote_desktop/out/dist)")
     parser.add_argument("--mac-toolchain-args", type=Path, metavar="FILE",
                         help="optional GN settings for a locally provisioned Apple SDK/toolchain")
@@ -171,7 +180,25 @@ def main():
     system = platform.system()
     if options.jobs is not None and options.jobs < 1:
         parser.error("--jobs must be positive")
-    targets = list(dict.fromkeys(options.platform))
+    src = options.src_root.resolve()
+    if (src / "remote_desktop").resolve() != repo or not (src / ".gn").is_file():
+        parser.error("--src-root must be a Chromium src with this exact remote_desktop checkout")
+    major = read_version(src / "chrome/VERSION")["MAJOR"]
+    targets = list(dict.fromkeys(options.platform or []))
+    if options.clean:
+        if options.build_root or options.dist_dir or options.test_target:
+            parser.error("--clean only accepts managed caches selected by profile and platform")
+        build_cache.clean(src, options.profile, targets or PLATFORMS, major, options.apply)
+        return
+    if options.apply or not targets:
+        parser.error("specify --platform for a build, or use --clean with --apply")
+    if options.test_target and (options.profile != "test" or
+                                any(not t or t.startswith("-") for t in options.test_target)):
+        parser.error("--test-target requires --profile test and a Ninja target")
+    if options.profile == "test" and options.dist_dir:
+        parser.error("test builds do not create packages")
+    if options.profile == "release" and not options.dist_dir:
+        parser.error("set --dist-dir to a separate release or candidate archive directory")
     if options.linux_hardware_encoding and "linux-x64" not in targets:
         parser.error("--linux-hardware-encoding requires --platform linux-x64")
     if options.gstreamer_include_dir and "linux-x64" not in targets:
@@ -184,22 +211,43 @@ def main():
     for target in targets:
         if target not in allowed.get(system, ()):
             parser.error(f"{system} cannot build {target} with this toolchain")
-    src = options.src_root.resolve()
-    if (src / "remote_desktop").resolve() != repo or not (src / ".gn").is_file():
-        parser.error("--src-root must be a Chromium src with this exact remote_desktop checkout")
-    build_root = (options.build_root or src / "out/wrd-build").resolve()
-    dist = (options.dist_dir or repo / "out/dist").resolve()
-    if system == "Linux" and any(t.startswith("mac-") for t in targets):
+    dist = None if options.profile == "test" else (options.dist_dir or repo / "out/dist").resolve()
+    build_root = build_cache.layout(src, options.profile, options.build_root, dist)
+    managed = build_root == build_cache.root(src, options.profile)
+    with build_cache.lock(build_root) if managed else nullcontext():
+        outputs = {}
+        for target in targets:
+            if managed:
+                outputs[target] = build_cache.check(src, options.profile, target, major, create=True)
+            else:
+                output = (build_root / target).resolve()
+                build_cache.layout(src, options.profile, output, dist)
+                outputs[target] = output
+        if options.profile == "test":
+            for target, output in outputs.items():
+                compile_clients(src, output, target, options)
+            return
+        package(src, repo, outputs, major, dist, options)
+
+
+def package(src, repo, outputs, major, dist, options):
+    targets = list(outputs)
+    if platform.system() == "Linux" and any(t.startswith("mac-") for t in targets):
         if not shutil.which("rcodesign"):
             parser.error("rcodesign is required for macOS cross-builds")
     version_fields = read_version(repo / "VERSION")
     version = ".".join(version_fields[k] for k in ("MAJOR", "MINOR", "PATCH"))
-    major = read_version(src / "chrome/VERSION")["MAJOR"]
+    if any((dist / name).exists() for name in ("SHA256SUMS", "SHA256SUMS.txt", "BUILD_INFO.json")):
+        raise ValueError(f"Refusing to modify a finalized archive in {dist}")
+    if options.profile == "release":
+        for target in targets:
+            if any(dist.glob(f"wRD-{version}-{major}-{target}.*")):
+                raise ValueError(f"Refusing to replace an existing release package in {dist}")
     dist.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".wrd-", dir=dist) as tmp:
         workspace = Path(tmp)
         for target in targets:
-            output = (build_root / target).resolve()
+            output = outputs[target]
             print(f"Building {target} in {output}", flush=True)
             gn, ninja = compile_clients(src, output, target, options)
             stage(src, output, workspace / target, target, version, gn, ninja)
@@ -213,7 +261,25 @@ def main():
             packages.append(path)
         for path in packages:
             final = dist / path.name
-            os.replace(path, final)
+            if options.profile == "release":
+                # Publish a completed file without overwriting concurrent output.
+                try:
+                    os.link(path, final)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    # Some removable and network filesystems lack hard links.
+                    with final.open("xb") as output:
+                        try:
+                            with path.open("rb") as source:
+                                shutil.copyfileobj(source, output)
+                            output.flush()
+                        except BaseException:
+                            output.close()
+                            final.unlink()
+                            raise
+            else:
+                os.replace(path, final)
             print(final, flush=True)
 
 

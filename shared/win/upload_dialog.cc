@@ -43,6 +43,7 @@ class Dialog final : public UploadDialog {
     bytes_ = bytes;
     approved_ = true;
   }
+  void Saving() override { saving_ = true; }
 
  private:
   void Run() {
@@ -185,10 +186,14 @@ class Dialog final : public UploadDialog {
           } else {
             DestroyWindow(hwnd);
           }
+        } else if (saving_) {
+          SetWindowTextW(status_, l10n::Wide(sender_ ? Id::kWaitingForSave
+                                                    : Id::kSavingFile));
+          EnableWindow(GetDlgItem(hwnd, IDCANCEL), FALSE);
         } else if (approved_ && !picker_) {
           auto bytes = bytes_.load();
           auto size = size_.load();
-          auto percent = size ? static_cast<int>(100.0 * bytes / size) : 100;
+          const int percent = Percent(bytes, size);
           std::wstring label =
               std::wstring(l10n::Wide(sender_ ? Id::kSendProgress
                                               : Id::kReceiveProgress)) +
@@ -220,7 +225,7 @@ class Dialog final : public UploadDialog {
     return DefWindowProcW(hwnd, msg, wp, lp);
   }
 
-  std::atomic_bool stop_{false}, approved_{false};
+  std::atomic_bool stop_{false}, approved_{false}, saving_{false};
   std::atomic_uint64_t bytes_{0}, size_{0};
   const bool picker_only_;
   bool sender_ = false;

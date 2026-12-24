@@ -20,6 +20,7 @@
     "ice_selection_test",
     "mac_launch_options_test",
     "signaling_quota_test",
+    "upload_flow_test",
     "video_pacer_test",
     "wayland_input_queue_test"
   ],

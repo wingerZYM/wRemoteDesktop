@@ -22,10 +22,17 @@ def prepare_controller(header, controller):
     body = replace(body, "constexpr base::TimeDelta kSessionExpirationTimeout = base::Minutes(30);",
                    "base::TimeDelta WRDReminderInterval() {\n"
                    "  return base::Minutes(remote_desktop::prefs::ApprovedMinutes());\n}")
-    if body.count("kSessionExpirationTimeout") != 2:
+    # A zero-delay timer would immediately pause the session. Skip scheduling
+    # altogether for an explicitly approved unlimited session.
+    start = """  session_expired_timer_.Start(FROM_HERE, kSessionExpirationTimeout, this,
+                               &ContinueWindow::OnSessionExpired);"""
+    if body.count(start) != 2:
         raise ValueError("Review both continue-sharing timer starts")
-    body = body.replace("kSessionExpirationTimeout", "WRDReminderInterval()")
-    return body
+    return body.replace(start, """  const auto interval = WRDReminderInterval();
+  if (interval.is_positive()) {
+    session_expired_timer_.Start(FROM_HERE, interval, this,
+                                 &ContinueWindow::OnSessionExpired);
+  }""")
 
 
 if sys.argv[1] == "--timer-test":

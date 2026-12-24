@@ -8,6 +8,8 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #include "build/build_config.h"
+#include "remote_desktop/app/settings/preferences.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #if BUILDFLAG(IS_MAC)
 #include <VideoToolbox/VideoToolbox.h>
 
@@ -612,6 +614,47 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
   }
 }
 }  // namespace
+TEST(DecoderFormatsTest, PreferVp9ProfileZeroRetainsFallbacks) {
+  using namespace remote_desktop;
+  using Format = webrtc::SdpVideoFormat;
+  using Support = H264DecodeSupport;
+  const auto vp9 = Format::VP9Profile0();
+  const Format profile1("VP9", {{"profile-id", "1"}});
+  const auto av1 = Format::AV1Profile0();
+  const auto h264 = DesktopH264Format();
+  const Format vp8("VP8");
+  using Formats = std::vector<Format>;
+  const Formats input{vp8, profile1, vp9, av1};
+  for (auto support : {Support::kSoftware, Support::kHardware}) {
+    auto order = [&](int choice) {
+      return DesktopDecoderFormats(input, support, false, choice);
+    };
+    const auto automatic = order(prefs::kCodecAuto);
+    EXPECT_EQ(automatic.front(), support == Support::kHardware ? h264 : av1);
+    EXPECT_EQ(order(prefs::kPreferAV1).front(), av1);
+    EXPECT_EQ(order(prefs::kPreferH264).front(), h264);
+    const auto preferred = order(prefs::kPreferVP9);
+    ASSERT_EQ(preferred.size(), automatic.size());
+    EXPECT_EQ(preferred.front(), vp9);
+    // Filtering out an unsupported format on the peer keeps the same order.
+    auto without_vp9 = [&](Formats formats) {
+      std::erase(formats, vp9);
+      return formats;
+    };
+    EXPECT_EQ(without_vp9(preferred), without_vp9(automatic));
+    EXPECT_EQ(DesktopDecoderFormats(without_vp9(input), support, false,
+                                    prefs::kPreferVP9),
+              without_vp9(automatic));
+    EXPECT_EQ(DesktopDecoderFormats(input, support, true, prefs::kPreferVP9),
+              Formats{h264});
+  }
+  EXPECT_TRUE(DesktopDecoderFormats(input, Support::kUnavailable, true,
+                                    prefs::kPreferVP9).empty());
+  EXPECT_EQ(DesktopDecoderFormats({vp8, profile1}, Support::kUnavailable,
+                                  false, prefs::kPreferVP9),
+            (Formats{vp8, profile1}));
+}
+
 TEST(HostCodecTest, FrameAndRecovery) {
   std::setbuf(stdout, nullptr);
   base::AtExitManager exit;

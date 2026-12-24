@@ -84,6 +84,7 @@ class Channel:
             elif line == "PEER_READY" or (line.startswith("DIAG ") and "peer_age_ms" in line):
                 self.peer.set()
             elif line.startswith(("VIDEO_LIMIT ", "VIDEO_SENDER_LIMIT ", "ICE_SELECTED ",
+                                  "VIDEO_DECODER ",
                                   "ICE_RESOLVED ", "VIDEO_VEA_FALLBACK ", "VIDEO_ENCODER_FALLBACK ",
                                   "HOST_FILE_", "CHAT_READY ", "AUDIO_")):
                 self.status.append(line)
@@ -272,8 +273,11 @@ def finish_call(session, host, viewer):
 def configure_viewer(other, args):
     playback = getattr(args, "playback", None)
     if args.receive_mbps or args.prefer_codec or playback in ("on", "off"):
-        viewer = {"codecPreference": args.prefer_codec or "auto",
-                  "receiveLimitBps": args.receive_mbps * 1000000 if args.receive_mbps else None}
+        viewer = {"receiveLimitBps": args.receive_mbps * 1000000 if args.receive_mbps else None}
+        if args.prefer_codec == "vp9":
+            viewer["preferVp9"] = True
+        else:
+            viewer["codecPreference"] = args.prefer_codec or "auto"
         if playback in ("on", "off"):
             viewer["playAudio"] = playback == "on"
         settings_dir = other / "wRD"
@@ -390,7 +394,7 @@ def main():
                         help="Test a saved receive limit on a direct loopback connection")
     parser.add_argument("--playback", choices=("default", "on", "off"),
                         help="Check Viewer audio capability without opening a Host device")
-    parser.add_argument("--prefer-codec", choices=("av1", "h264"),
+    parser.add_argument("--prefer-codec", choices=("av1", "h264", "vp9"),
                         help="Check that a stored codec preference still permits a first frame")
     args = parser.parse_args()
     if args.messages is None:

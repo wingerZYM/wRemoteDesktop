@@ -37,7 +37,12 @@ if upstream.name == "disconnect_window_win.cc":
   return remote_desktop::LayoutSharingBar(hwnd_, expanded_, 0, GetDpiForWindow(hwnd_));""")
     source = replace_once(source, "  if (!SetStrings()) {",
                           "  SetTimer(hwnd_, 9101, 750, nullptr);\n  if (!SetStrings()) {")
-    source = replace_once(source, "        case IDC_DISCONNECT:", """        case IDC_WRD_SHARING_DETAILS:
+    source = replace_once(source, "        case IDC_DISCONNECT:", """        case IDC_WRD_SHARING_PAUSE:
+          if (remote_desktop::HandlePauseCommand(hwnd, expanded_, wparam, lparam)) {
+            if (SetStrings()) SetDialogPosition();
+          }
+          return TRUE;
+        case IDC_WRD_SHARING_DETAILS:
           if (HIWORD(wparam) == BN_CLICKED) {
             expanded_ = !expanded_;
             if (SetStrings()) SetDialogPosition();

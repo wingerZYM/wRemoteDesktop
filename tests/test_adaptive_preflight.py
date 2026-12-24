@@ -147,5 +147,73 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(result["recovery"]["status"], "not_recovered")
 
 
+class CrossMachineTest(unittest.TestCase):
+    def setUp(self):
+        # Viewer is ahead by 4 seconds and runs 100 ppm fast.
+        def local(t):
+            return 4000000 + t + round(t / 10000)
+        self.rows = [dict(elapsed_ms=1000 * i, primary_bytes=1234,
+                          encoded_frames=20, encoder_request_bps=2000000) for i in range(1, 226)]
+        self.timeline = dict(
+            limits=[[i * 45000000, rate] for i, rate in enumerate([20000, 7200, 3000, 10000, 20000])],
+            end_us=225000000,
+            clock=[[t - 200, local(t), local(t), t + 200] for t in (0, 90000000, 225000000)],
+            source=[[i + 1, i * 50000] for i in range(4500)],
+            viewer=[[i + 1, local(i * 50000 + 20000)] for i in range(4500)])
+
+    def measure(self, **changes):
+        return audit.measure(self.rows, "default", dict(self.timeline, **changes), (300, 110))
+
+    def test_offsets_drift_pairing_and_freezes(self):
+        report = self.measure()
+        self.assertEqual(report["age_p95_ms"], 20)
+        self.assertEqual(report["calibration"]["host_minus_viewer_us"], [-4000000, -4009000, -4022500])
+        self.assertEqual([s["screen_samples"] for s in report["stages"]], [900] * 5)
+        self.assertEqual(report["calibration"]["error_us"], 200)
+        self.assertAlmostEqual(report["calibration"]["drift_ppm"][0], -99.990001)
+        frozen = [[1, t] for _, t in self.timeline["viewer"]]
+        report = self.measure(viewer=frozen)
+        self.assertEqual(report["stages"][-1]["distinct_new_frames"], 0)
+        self.assertGreater(report["age_p95_ms"], 130000)
+
+    def test_no_extrapolation_bad_probe_or_excessive_drift(self):
+        a, b, c = self.timeline["clock"]
+        for probes in ([b, c], [a, b], [a, a, c], [a, c, b], [a, [0, 5, 4, 6], c],
+                       [a, [b[0], b[1], b[2], b[3] + 1000], c],
+                       [a, [b[0], b[1] + 5000, b[2] + 5000, b[3]], c]):
+            with self.subTest(probes=probes), self.assertRaises(ValueError):
+                self.measure(clock=probes)
+
+    def test_missing_source_and_each_stage_including_boundaries(self):
+        for field, indices in (("source", [1, 4400]), ("viewer", [5, 899, 900, 1720, 2500, 3100, 4210])):
+            original = self.timeline[field]
+            for i in indices:
+                with self.subTest(field=field, i=i), self.assertRaises(ValueError):
+                    self.measure(**{field: original[:i] + original[i + 1:]})
+        self.rows = self.rows[:-9]
+        with self.assertRaises(ValueError):
+            self.measure()
+
+    def test_separate_hashes_are_ordered(self):
+        data = events("default")
+        data[0].update(binaries=["host", "viewer"])
+        audit.check_session(data, "default", ("host", "viewer"))
+        with self.assertRaises(ValueError):
+            audit.check_session(data, "default", ("viewer", "host"))
+
+    def test_require_two_real_cuts_and_recovery(self):
+        sessions = [dict(mode=m, stages=[dict(distinct_new_frames=10)] * 5, cuts_in_stage=1,
+                         recovery=dict(status="recovered", primary_85_ms=5200)) for m in audit.V1]
+        self.assertEqual(audit.v1_status(sessions), "ready_for_v2")
+        sessions[3].update(cuts_in_stage=0)
+        self.assertEqual(audit.v1_status(sessions), "insufficient_drop")
+        sessions[4]["recovery"].update(primary_85_ms=None)
+        self.assertEqual(audit.v1_status(sessions), "primary_not_recovered")
+        sessions[4]["recovery"].update(status="not_recovered")
+        self.assertEqual(audit.v1_status(sessions), "not_recovered")
+        sessions[2]["stages"][-1].update(distinct_new_frames=0)
+        self.assertEqual(audit.v1_status(sessions), "playback_not_recovered")
+
+
 if __name__ == "__main__":
     unittest.main()

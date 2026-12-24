@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
@@ -28,6 +29,20 @@ bool ValidText(const std::string& text) {
          base::IsStringUTF8(text) && text.find('\0') == std::string::npos &&
          text.find_first_not_of(" \t\r\n") != std::string::npos;
 }
+std::string FormatBytes(uint64_t bytes) {
+  if (bytes < 1024) {
+    return std::to_string(bytes) + " B";
+  }
+  double value = static_cast<double>(bytes);
+  for (const char* unit : {"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}) {
+    value /= 1024;
+    if (value < 1024) {
+      return base::StringPrintf("%.1f %s", value, unit);
+    }
+  }
+  return std::to_string(bytes) + " B";
+}
+
 std::string LocalDate(const base::Time::Exploded& local) {
   return base::StringPrintf("%04d-%02d-%02d", local.year, local.month,
                             local.day_of_month);
@@ -56,6 +71,9 @@ Conversation::Entry::~Entry() = default;
 std::string Conversation::Entry::Body() const {
   if (kind != Kind::kFile) {
     return text;
+  }
+  if (file_phase == FilePhase::kTransferring) {
+    return text + "\n" + status.Render();
   }
   std::string label =
       text.empty()
@@ -104,6 +122,8 @@ void Conversation::Append(Entry entry) {
         view_.entries.begin(), view_.entries.end(), [&](const Entry& row) {
           return row.kind != Kind::kFile || row.id != view_.file_id;
         });
+    if (it->kind == Kind::kFile)
+      saved_.erase(it->id);
     view_.entries.erase(it);
   }
   base::Time::Exploded local;
@@ -130,7 +150,9 @@ void Conversation::SetSender(
   if (sender_) {
     next_message_ = 0;
   } else {
+    saved_.clear();
     for (auto& row : view_.entries) {
+      row.can_reveal = false;
       if (row.kind == Kind::kOutgoing && row.status.id == Id::kSending) {
         row.status = Id::kUnconfirmed;
       }
@@ -201,12 +223,28 @@ uint64_t Conversation::StartFile(bool sender,
           sender ? Id::kChoosingFile : Id::kAwaitingAcceptance, sender, size});
   return view_.file_id;
 }
+void Conversation::FileProgress(uint64_t id,
+                                uint64_t confirmed,
+                                uint64_t size,
+                                std::optional<uint64_t> bytes_per_second) {
+  const int percent = UploadDialog::Percent(confirmed, size);
+  std::string details = std::to_string(percent) + "%";
+  if (bytes_per_second) {
+    details += " · " + FormatBytes(*bytes_per_second) + "/s";
+  }
+  details += "\n" + FormatBytes(confirmed) + " / " + FormatBytes(size);
+  FileStatus(id, {Id::kTransferProgress, std::move(details)},
+             FilePhase::kTransferring, percent);
+}
+
 void Conversation::FileStatus(uint64_t id,
                               l10n::Message status,
                               FilePhase phase,
-                              int progress_percent) {
+                              int progress_percent,
+                              const base::FilePath& saved_path) {
   const bool finished = phase == FilePhase::kSaved ||
                         phase == FilePhase::kCanceled ||
+                        phase == FilePhase::kUnconfirmed ||
                         phase == FilePhase::kFailed;
   base::AutoLock guard(lock_);
   if (id != view_.file_id || !id) {
@@ -215,15 +253,51 @@ void Conversation::FileStatus(uint64_t id,
   auto* row = Find(Kind::kFile, id);
   if (finished) {
     view_.file_id = 0;
+  }
+  if (finished || phase == FilePhase::kSaving) {
     view_.can_accept = view_.can_cancel = false;
     accept_.Reset();
     cancel_.Reset();
   }
   if (row && (row->file_phase != phase || row->status != status ||
               row->progress_percent != progress_percent)) {
+    if (phase == FilePhase::kSaved && !row->sent_file && view_.online &&
+        saved_path.IsAbsolute() && !saved_path.ReferencesParent()) {
+      saved_.emplace(id, saved_path);
+      row->can_reveal = true;
+      row->text = saved_path.BaseName().AsUTF8Unsafe();
+    }
     row->progress_percent = progress_percent;
     row->file_phase = phase;
     row->status = std::move(status);
+    ++view_.revision;
+  }
+}
+void Conversation::RevealFile(uint64_t id, bool (*show)(const base::FilePath&)) {
+  base::FilePath path;
+  {
+    base::AutoLock guard(lock_);
+    auto it = saved_.find(id);
+    if (it == saved_.end())
+      return;
+    path = it->second;
+  }
+  base::File::Info info;
+  const bool missing = !base::GetFileInfo(path, &info) || info.is_directory ||
+                       base::IsLink(path);
+  // Never pass a file to the system's default application.
+  const bool shown = !missing && show(path);
+  base::AutoLock guard(lock_);
+  if (auto* row = Find(Kind::kFile, id); row && row->can_reveal) {
+    const auto status = shown ? Id::kSaved
+                             : missing ? Id::kSavedMissing : Id::kFolderFailed;
+    if (row->status.id == status)
+      return;
+    row->status = status;
+    if (missing) {
+      row->can_reveal = false;
+      saved_.erase(id);
+    }
     ++view_.revision;
   }
 }
@@ -265,7 +339,17 @@ void Conversation::FileAction(uint64_t id, bool accept) {
   action.Run();
 }
 
-ChatChannel::ChatChannel() = default;
+ChatChannel::ChatChannel(bool host) : host_(host) {}
+void ChatChannel::SetHostPaused(bool paused) {
+  if (!host_)
+    return;
+  host_paused_ = paused;
+  if (open_) {
+    ChatPacket packet;
+    packet.set_input_paused(paused);
+    pipe_->Send(&packet, {});
+  }
+}
 ChatChannel::~ChatChannel() {
   Close();
 }
@@ -289,6 +373,8 @@ void ChatChannel::OnMessagePipeOpen() {
   // Old peers ignore the unknown protobuf field. Send no periodic reports
   // until a peer has answered with a valid versioned report of its own.
   SendDiagnostics();
+  if (host_paused_)
+    SetHostPaused(true);
   diagnostics_timer_.Start(FROM_HERE, base::Seconds(2),
                            base::BindRepeating([](ChatChannel* self) {
                              if (self->peer_diagnostics_) self->SendDiagnostics();
@@ -307,6 +393,8 @@ void ChatChannel::OnMessagePipeClosed() {
   peer_diagnostics_ = false;
   if (open_) {
     open_ = false;
+    if (!host_)
+      viewer_paused_ = false;
     Conversation::Get().SetSender({});
     weak_.InvalidateWeakPtrs();
   }
@@ -330,6 +418,11 @@ void ChatChannel::OnMessageReceived(
   if (!packet.ParseFromZeroCopyStream(&stream)) {
     return;
   }
+  if (packet.has_input_paused()) {
+    if (!host_ && !packet.has_id())
+      viewer_paused_ = packet.input_paused();
+    return;
+  }
   if (packet.has_diagnostics() && !packet.has_id()) {
     peer_diagnostics_ = diagnostics::ImportPeer(packet.diagnostics());
     return;
@@ -345,6 +438,18 @@ void ChatChannel::OnMessageReceived(
     ack.set_delivered(received_);
     pipe_->Send(&ack, {});
   }
+}
+
+Id LocalUploadProblem(UploadDialog::Failure failure, std::string_view status,
+                      Id fallback) {
+  using Failure = UploadDialog::Failure;
+  if (failure == Failure::kRead)
+    return Id::kReadFailed;
+  if (failure == Failure::kWrite)
+    return Id::kWriteFailed;
+  if (failure == Failure::kSave)
+    return Id::kSaveFailed;
+  return status == "UPLOAD_UNCONFIRMED" ? Id::kSaveUnconfirmed : fallback;
 }
 
 namespace {
@@ -379,22 +484,35 @@ class PanelDialog final : public UploadDialog {
     Conversation::Get().FileName(id_, name, size);
   }
   void Progress(uint64_t bytes, uint64_t size) override {
-    int percent = size ? static_cast<int>(100.0 * bytes / size) : 100;
-    if (percent == last_percent_ && bytes != size) {
+    confirmed_ = bytes;
+    size_ = size;
+    const auto now = base::TimeTicks::Now();
+    if (!rate_timer_.IsRunning()) {
+      sampled_at_ = now;
+      sampled_bytes_ = bytes;
+      rate_timer_.Start(FROM_HERE, base::Seconds(1), this,
+                        &PanelDialog::SampleRate);
+    } else if (bytes != size && now - displayed_at_ < base::Milliseconds(200)) {
       return;
     }
-    last_percent_ = percent;
-    auto counts = std::to_string(percent) + "%  " + std::to_string(bytes) +
-                  " / " + std::to_string(size);
+    PublishProgress(now);
+  }
+  void Saving() override {
+    rate_timer_.Stop();
     Conversation::Get().FileStatus(
-        id_, {l10n::ByteCountUnit(size), std::move(counts)},
-        Conversation::FilePhase::kTransferring, percent);
+        id_, sender_ ? Id::kWaitingForSave : Id::kSavingFile,
+        Conversation::FilePhase::kSaving);
   }
   void Result(std::string_view status) override {
+    Outcome(status, Failure::kNone, {});
+  }
+  void Outcome(std::string_view status, Failure failure,
+               const base::FilePath& saved_path) override {
     if (!id_) {
       return;
     }
-    Id text = Id::kTransferFailed;
+    rate_timer_.Stop();
+    Id text = LocalUploadProblem(failure, status, Id::kTransferFailed);
     if (status == "UPLOAD_SENT") {
       text = Id::kPeerSaved;
     }
@@ -408,15 +526,34 @@ class PanelDialog final : public UploadDialog {
       text = Id::kTransferDisconnected;
     }
     using Phase = Conversation::FilePhase;
-    const auto phase = (status == "UPLOAD_SENT" || status == "UPLOAD_SAVED")
-                           ? Phase::kSaved
-                       : status == "UPLOAD_CANCELED" ? Phase::kCanceled
-                                                     : Phase::kFailed;
-    Conversation::Get().FileStatus(id_, text, phase);
+    auto phase = Phase::kFailed;
+    if (status == "UPLOAD_SENT" || status == "UPLOAD_SAVED")
+      phase = Phase::kSaved;
+    else if (status == "UPLOAD_CANCELED")
+      phase = Phase::kCanceled;
+    else if (status == "UPLOAD_UNCONFIRMED")
+      phase = Phase::kUnconfirmed;
+    Conversation::Get().FileStatus(id_, text, phase, 0, saved_path);
     id_ = 0;
   }
 
  private:
+  void SampleRate() {
+    const auto now = base::TimeTicks::Now();
+    const auto elapsed = now - sampled_at_;
+    if (!elapsed.is_positive()) {
+      return;
+    }
+    rate_ = static_cast<uint64_t>((confirmed_ - sampled_bytes_) /
+                                  elapsed.InSecondsF());
+    sampled_bytes_ = confirmed_;
+    sampled_at_ = now;
+    PublishProgress(now);
+  }
+  void PublishProgress(base::TimeTicks now) {
+    displayed_at_ = now;
+    Conversation::Get().FileProgress(id_, confirmed_, size_, rate_);
+  }
   void Cancel() {
     if (cancel_) {
       std::move(cancel_).Run();
@@ -430,7 +567,10 @@ class PanelDialog final : public UploadDialog {
     picker_->Show(sender_, name_, size_, std::move(picked_),
                   base::BindOnce(&PanelDialog::Cancel, weak_.GetWeakPtr()));
   }
-  int last_percent_ = -1;
+  base::RepeatingTimer rate_timer_;
+  base::TimeTicks sampled_at_, displayed_at_;
+  uint64_t confirmed_ = 0, sampled_bytes_ = 0;
+  std::optional<uint64_t> rate_;
   bool sender_ = false;
   uint64_t id_ = 0, size_ = 0;
   std::string name_;

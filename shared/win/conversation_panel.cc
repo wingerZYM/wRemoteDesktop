@@ -3,6 +3,7 @@
 #include "remote_desktop/shared/win/conversation_panel.h"
 
 #include <commctrl.h>
+#include <shlobj.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <vector>
@@ -21,7 +22,16 @@ ConversationPanel::Row::~Row() = default;
 
 namespace {
 constexpr int kText = 2310, kHistory = 2311, kSend = 2312, kFile = 2313,
-              kAccept = 2314, kCancel = 2315;
+              kAccept = 2314, kCancel = 2315, kReveal = 2316;
+
+bool ShowInFolder(const base::FilePath& path) {
+  PIDLIST_ABSOLUTE item = nullptr;
+  if (FAILED(SHParseDisplayName(path.value().c_str(), nullptr, &item, 0, nullptr)))
+    return false;
+  const HRESULT result = SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+  CoTaskMemFree(item);
+  return SUCCEEDED(result);
+}
 COLORREF Color(uint32_t rgb) {
   return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
 }
@@ -159,6 +169,10 @@ void ConversationPanel::RenderHistory(const Conversation::View& next) {
         // Each button belongs to this transfer and is destroyed when its action
         // expires.
         auto button = [&](HWND& h, bool show, int id, const wchar_t* title) {
+          if (h && GetDlgCtrlID(h) != id) {
+            DestroyWindow(h);
+            h = nullptr;
+          }
           if (!show) {
             if (h)
               DestroyWindow(h);
@@ -177,7 +191,10 @@ void ConversationPanel::RenderHistory(const Conversation::View& next) {
             SetWindowTextW(h, title);
           }
         };
-        button(row.accept, accept, kAccept, l10n::Wide(Id::kPickDestination));
+        button(row.accept, accept || entry.can_reveal,
+               entry.can_reveal ? kReveal : kAccept,
+               l10n::Wide(entry.can_reveal ? Id::kShowInFolder
+                                           : Id::kPickDestination));
         button(
             row.cancel, cancel, kCancel,
             accept ? l10n::Wide(Id::kReject) : l10n::Wide(Id::kCancelTransfer));
@@ -305,16 +322,25 @@ void ConversationPanel::PositionRows() {
     const int icon_width = row.file_id ? Scale(hwnd_, 27) : 0;
     MoveWindow(row.body, r.left + pad + icon_width, r.top + pad, row.wrap_width,
                row.body_height, FALSE);
-    int x = r.left + pad;
+    if (!row.accept && !row.cancel)
+      continue;
+    auto centered_x = [&](int width) {
+      return r.left + (r.right - r.left - width) / 2;
+    };
+    const int gap = row.accept && row.cancel ? Scale(hwnd_, 6) : 0;
+    const int group_width = row.accept_width + gap + row.cancel_width;
+    int x = centered_x(row.stack_actions ? row.accept_width : group_width);
     int y = r.top + pad + row.body_height + Scale(hwnd_, 6);
     if (row.phase == Conversation::FilePhase::kTransferring)
       y += Scale(hwnd_, 10);
     if (row.accept) {
       MoveWindow(row.accept, x, y, row.accept_width, Scale(hwnd_, 26), FALSE);
-      if (row.stack_actions)
+      if (row.stack_actions) {
+        x = centered_x(row.cancel_width);
         y += Scale(hwnd_, 32);
-      else
-        x += row.accept_width + Scale(hwnd_, 6);
+      } else {
+        x += row.accept_width + gap;
+      }
     }
     if (row.cancel)
       MoveWindow(row.cancel, x, y, row.cancel_width,
@@ -463,7 +489,12 @@ LRESULT CALLBACK ConversationPanel::HistoryProc(HWND h,
         auto ctrl = reinterpret_cast<HWND>(lp);
         for (const auto& [key, row] : self->rows_) {
           if (ctrl == row.accept || ctrl == row.cancel) {
-            Conversation::Get().FileAction(row.file_id, ctrl == row.accept);
+            if (GetDlgCtrlID(ctrl) == kReveal) {
+              if (self->physical_)
+                Conversation::Get().RevealFile(row.file_id, ShowInFolder);
+            } else {
+              Conversation::Get().FileAction(row.file_id, ctrl == row.accept);
+            }
             return 0;
           }
         }

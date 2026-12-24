@@ -1,4 +1,6 @@
 #include <algorithm>
+#include "remote_desktop/host/manual_control.h"
+#include "remote_desktop/shared/linux/local_action.h"
 #include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/linux/sharing_ui.h"
 #include "remote_desktop/shared/linux/assist_icon.h"
@@ -81,7 +83,8 @@ GtkWidget* CreateSharingPrompt(bool wayland) {
   gtk_label_set_max_width_chars(GTK_LABEL(detail), 42);
   gtk_box_pack_start(GTK_BOX(copy), detail, FALSE, FALSE, 0);
   auto* interval = gtk_combo_box_text_new();
-  for (auto id : {Id::kPrefMinutes15, Id::kPrefMinutes30, Id::kPrefMinutes60})
+  for (auto id : {Id::kPrefMinutes15, Id::kPrefMinutes30, Id::kPrefMinutes60,
+                  Id::kPrefUnlimited})
     gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(interval), Tr(id));
   gtk_combo_box_set_active(GTK_COMBO_BOX(interval), prefs::Session()[prefs::kReminder]);
   g_object_set_data(G_OBJECT(dialog), "wrd-reminder", interval);
@@ -89,7 +92,7 @@ GtkWidget* CreateSharingPrompt(bool wayland) {
   gtk_box_pack_start(GTK_BOX(row_interval), gtk_label_new(Tr(Id::kPrefReminder)), FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(row_interval), interval, FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(copy), row_interval, FALSE, FALSE, 0);
-  auto* hint = gtk_label_new(Tr(Id::kPrefReminderNote));
+  auto* hint = gtk_label_new(Tr(Id::kConsentReminderNote));
   gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
   gtk_label_set_max_width_chars(GTK_LABEL(hint), 42);
   gtk_label_set_xalign(GTK_LABEL(hint), 0);
@@ -111,6 +114,9 @@ void StyleSharingBar(GtkWindow* window, GtkBox* row, GtkLabel* message,
   gtk_label_set_xalign(message, 0);
   gtk_label_set_line_wrap(message, TRUE);
   gtk_label_set_line_wrap_mode(message, PANGO_WRAP_WORD_CHAR);
+  auto* pause = gtk_button_new();
+  gtk_widget_set_no_show_all(pause, TRUE);
+  gtk_box_pack_end(row, pause, FALSE, FALSE, 0);
   auto* more = gtk_toggle_button_new();
   gtk_box_pack_end(row, more, FALSE, FALSE, 0);
   gtk_widget_show(more);
@@ -135,15 +141,24 @@ void StyleSharingBar(GtkWindow* window, GtkBox* row, GtkLabel* message,
                               GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
 
   gtk_widget_show_all(GTK_WIDGET(row));
-  auto refresh = [window, row, message, more, stop, update_alignment] {
+  auto refresh = [window, row, message, more, pause, stop, update_alignment] {
     if (update_alignment) {
       update_alignment();
     }
     const bool expanded = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(more));
+    const bool paused = ManualControl::Get().paused();
+    gtk_button_set_label(GTK_BUTTON(pause),
+                         Tr(paused ? Id::kResumeRemote : Id::kPauseRemote));
+    // A portal pointer and a physical click have the same origin on Wayland.
+    gtk_widget_set_visible(pause, expanded && !HostUsesWayland());
     gtk_window_set_title(window, Tr(Id::kSharingTitle));
     auto* text = g_markup_printf_escaped(
-        "<b>%s</b>%s%s", std::string(Tr(Id::kSharingHeading)).c_str(),
-        expanded ? "\n" : "", expanded ? std::string(Tr(Id::kSharingDetail)).c_str() : "");
+        "<b>%s</b>%s%s",
+        std::string(Tr(paused ? Id::kSharingPaused : Id::kSharingHeading)).c_str(),
+        expanded ? "\n" : "",
+        expanded ? std::string(Tr(HostUsesWayland() ? Id::kSharingWaylandDetail
+                                                   : Id::kSharingDetail)).c_str()
+                 : "");
     gtk_label_set_markup(message, text);
     g_free(text);
     gtk_button_set_label(GTK_BUTTON(more),
@@ -175,6 +190,16 @@ void StyleSharingBar(GtkWindow* window, GtkBox* row, GtkLabel* message,
     gtk_window_resize(window, 1, 1);
   };
   using Update = std::function<void()>;
+  g_signal_connect_data(
+      pause, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+        if (!HostUsesWayland() && IsLocalGtkAction()) {
+          ManualControl::Get().Toggle();
+          (*static_cast<Update*>(data))();
+        }
+      }),
+      new Update(refresh),
+      +[](gpointer data, GClosure*) { delete static_cast<Update*>(data); },
+      static_cast<GConnectFlags>(0));
   g_signal_connect_data(
       more, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer data) {
         (*static_cast<Update*>(data))();

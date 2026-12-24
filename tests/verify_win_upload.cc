@@ -271,6 +271,14 @@ RECT CheckActionFits(HWND button, const wchar_t* caption, HWND body) {
   return bounds;
 }
 
+void CheckActionsCentered(HWND body, const RECT& first, const RECT& last) {
+  RECT text{};
+  ASSERT_TRUE(GetWindowRect(body, &text));
+  // The file icon occupies the first 27 DIPs of the card's content area.
+  const int left = text.left - MulDiv(27, GetDpiForWindow(body), 96);
+  EXPECT_NEAR(first.left - left, text.right - last.right, 1);
+}
+
 // Exercise a panel which is still visible but covered by another window.
 // Use relative z-order so the test never needs to activate the application.
 void CheckCoveredPanel(HWND window, ConversationPanel& panel) {
@@ -553,41 +561,86 @@ void CheckConversationPanel(bool host) {
   auto decline_bounds =
       CheckActionFits(GetDlgItem(history, 2315), L"Decline", card);
   EXPECT_LT(save_bounds.right, decline_bounds.left);
+  CheckActionsCentered(card, save_bounds, decline_bounds);
+
+  RECT history_bounds{};
+  ASSERT_TRUE(GetWindowRect(history, &history_bounds));
+  const int height = history_bounds.bottom - history_bounds.top;
+  ASSERT_TRUE(MoveWindow(history, 0, 0, MulDiv(200, dpi, 96), height, TRUE));
+  save_bounds = CheckActionFits(receive, L"Save as…", card);
+  decline_bounds = CheckActionFits(GetDlgItem(history, 2315), L"Decline", card);
+  EXPECT_LT(save_bounds.bottom, decline_bounds.top);
+  CheckActionsCentered(card, save_bounds, save_bounds);
+  CheckActionsCentered(card, decline_bounds, decline_bounds);
+  ASSERT_TRUE(MoveWindow(history, 0, 0, history_bounds.right - history_bounds.left,
+                         height, TRUE));
   EXPECT_TRUE(l10n::SetLanguage(l10n::Language::kChinese));
   panel.Refresh(true);
   SendMessageW(receive, BM_CLICK, 0, 0);
   EXPECT_EQ(picked, !host);
   SendMessageW(window, WM_CLOSE, 0, 0);
-  model.FileStatus(id, {remote_desktop::l10n::Id::kByteCount, "50%  12 / 24"},
-                   Conversation::FilePhase::kTransferring);
+  model.FileProgress(id, 12, 24, 1024);
   panel.Refresh(true);
   EXPECT_TRUE(!panel.visible());
-  EXPECT_TRUE(body(L"运行日志.txt\r\n24 字节\r\n50%  12 / 24 字节") == card);
+  EXPECT_TRUE(body(L"运行日志.txt\r\n传输中 50% · 1.0 KiB/s\r\n12 B / 24 B") == card);
   EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kEnglish));
   panel.Refresh(true);
-  EXPECT_TRUE(body(L"运行日志.txt\r\n24 bytes\r\n50%  12 / 24 bytes") == card);
+  EXPECT_TRUE(body(L"运行日志.txt\r\nTransferring 50% · 1.0 KiB/s\r\n12 B / 24 B") == card);
+  if (!host) {
+    const auto cancel =
+        CheckActionFits(GetDlgItem(history, 2315), L"Cancel transfer", card);
+    CheckActionsCentered(card, cancel, cancel);
+  }
   EXPECT_TRUE(body(L"已看到") == outgoing);
   EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kChinese));
-  model.FileStatus(id, remote_desktop::l10n::Id::kSaved,
-                   Conversation::FilePhase::kSaved);
+  model.FileStatus(id, remote_desktop::l10n::Id::kSavingFile,
+                   Conversation::FilePhase::kSaving);
   panel.Refresh(true);
-  wchar_t saved[128];
-  int length = GetWindowTextW(card, saved, 128);
-  EXPECT_TRUE(std::wstring_view(saved, length) ==
-              L"运行日志.txt\r\n24 字节\r\n已保存");
+  EXPECT_TRUE(body(L"运行日志.txt\r\n24 字节\r\n正在保存…") == card);
   EXPECT_TRUE(!GetDlgItem(history, 2314) && !GetDlgItem(history, 2315));
+  base::ScopedTempDir saved;
+  ASSERT_TRUE(saved.CreateUniqueTempDir());
+  auto path = saved.GetPath().AppendASCII("renamed.txt");
+  ASSERT_TRUE(base::WriteFile(path, "test"));
+  model.FileStatus(id, remote_desktop::l10n::Id::kSaved,
+                   Conversation::FilePhase::kSaved, 0, path);
+  panel.Refresh(true);
+  EXPECT_EQ(body(L"renamed.txt\r\n24 字节\r\n已保存"), card);
+  EXPECT_TRUE(!GetDlgItem(history, 2314) && !GetDlgItem(history, 2315));
+  HWND reveal = GetDlgItem(history, 2316);
+  ASSERT_TRUE(reveal);
+  const auto reveal_bounds = CheckActionFits(reveal, L"在文件夹中显示", card);
+  CheckActionsCentered(card, reveal_bounds, reveal_bounds);
+  ASSERT_TRUE(base::DeleteFile(path));
+  SendMessageW(reveal, BM_CLICK, 0, 0);
+  panel.Refresh(true);
+  EXPECT_EQ(GetDlgItem(history, 2316), reveal);
+  model.RevealFile(id, [](const base::FilePath&) {
+    ADD_FAILURE();
+    return false;
+  });
+  panel.Refresh(true);
+  EXPECT_FALSE(GetDlgItem(history, 2316));
+  wchar_t missing[128];
+  ASSERT_GT(GetWindowTextW(card, missing, std::size(missing)), 0);
+  EXPECT_STREQ(missing, L"renamed.txt\r\n24 字节\r\n已保存，文件可能已移动或删除");
   EXPECT_TRUE(l10n::SetLanguage(l10n::Language::kEnglish));
   auto transfer = model.StartFile(true, {}, 0, {}, base::BindRepeating([] {}));
   model.FileName(transfer, "a", 1);
   panel.Refresh(true);
   HWND short_body = body(L"a\r\n1 byte\r\nWaiting for the recipient");
   ASSERT_TRUE(short_body);
-  CheckActionFits(GetDlgItem(history, 2315), L"Cancel transfer", short_body);
+  auto check_cancel = [&] {
+    const auto cancel = CheckActionFits(GetDlgItem(history, 2315),
+                                        L"Cancel transfer", short_body);
+    CheckActionsCentered(short_body, cancel, cancel);
+  };
+  check_cancel();
   SendMessageW(window, WM_DPICHANGED, MAKELONG(dpi * 2, dpi * 2),
                reinterpret_cast<LPARAM>(&bounds));
-  CheckActionFits(GetDlgItem(history, 2315), L"Cancel transfer", short_body);
+  check_cancel();
   model.FileStatus(transfer, l10n::Id::kTransferCanceled,
                    Conversation::FilePhase::kCanceled);
   EXPECT_TRUE(l10n::SetLanguage(l10n::Language::kChinese));

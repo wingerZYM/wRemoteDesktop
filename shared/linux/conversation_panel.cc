@@ -7,6 +7,28 @@
 using remote_desktop::l10n::Id;
 namespace remote_desktop {
 namespace {
+bool ShowInFolder(const base::FilePath& path) {
+  gchar* uri = g_filename_to_uri(path.value().c_str(), nullptr, nullptr);
+  if (!uri)
+    return false;
+  auto* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+  const gchar* uris[] = {uri, nullptr};
+  // Use the file manager's selection API. Fall back only to the directory.
+  GVariant* result = bus ? g_dbus_connection_call_sync(
+      bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+      "org.freedesktop.FileManager1", "ShowItems", g_variant_new("(^ass)", uris, ""),
+      nullptr, G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, nullptr) : nullptr;
+  g_clear_object(&bus);
+  g_free(uri);
+  if (result) {
+    g_variant_unref(result);
+    return true;
+  }
+  gchar* folder = g_filename_to_uri(path.DirName().value().c_str(), nullptr, nullptr);
+  const bool ok = folder && g_app_info_launch_default_for_uri(folder, nullptr, nullptr);
+  g_free(folder);
+  return ok;
+}
 void Style(GtkWidget* widget, const char* name) {
   gtk_style_context_add_class(gtk_widget_get_style_context(widget), name);
 }
@@ -210,6 +232,7 @@ GtkConversationPanel::Row GtkConversationPanel::NewRow(
     gtk_widget_set_no_show_all(row.progress, TRUE);
     gtk_box_pack_start(GTK_BOX(row.bubble), row.progress, FALSE, FALSE, 0);
     row.actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_halign(row.actions, GTK_ALIGN_CENTER);
     gtk_box_pack_start(GTK_BOX(row.bubble), row.actions, FALSE, FALSE, 0);
     for (bool accept : {true, false}) {
       GtkWidget* button = gtk_button_new_with_label(
@@ -220,8 +243,13 @@ GtkConversationPanel::Row GtkConversationPanel::NewRow(
         bool host, accept;
       };
       g_signal_connect_data(
-          button, "clicked", G_CALLBACK(+[](GtkButton*, gpointer data) {
+          button, "clicked", G_CALLBACK(+[](GtkButton* button, gpointer data) {
             auto& action = *static_cast<Action*>(data);
+            if (g_object_get_data(G_OBJECT(button), "wrd-reveal")) {
+              if (IsLocalGtkAction(action.host))
+                Conversation::Get().RevealFile(action.id, ShowInFolder);
+              return;
+            }
             if (!action.host || IsLocalGtkAction())
               Conversation::Get().FileAction(action.id, action.accept);
           }),
@@ -260,15 +288,19 @@ void GtkConversationPanel::RenderHistory(const Conversation::View& next) {
           gtk_widget_set_visible(row.progress, entry.file_phase == Conversation::FilePhase::kTransferring);
           auto* buttons =
               gtk_container_get_children(GTK_CONTAINER(row.actions));
+          g_object_set_data(G_OBJECT(buttons->data), "wrd-reveal",
+                            GINT_TO_POINTER(entry.can_reveal));
           gtk_button_set_label(GTK_BUTTON(buttons->data),
-                               l10n::Tr(Id::kPickDestination));
-          gtk_widget_set_visible(GTK_WIDGET(buttons->data), accept);
+                               l10n::Tr(entry.can_reveal ? Id::kShowInFolder
+                                                        : Id::kPickDestination));
+          gtk_widget_set_visible(GTK_WIDGET(buttons->data),
+                                 accept || entry.can_reveal);
           auto* reject = GTK_BUTTON(buttons->next->data);
           gtk_button_set_label(reject, accept ? l10n::Tr(Id::kReject)
                                               : l10n::Tr(Id::kCancelTransfer));
           gtk_widget_set_visible(GTK_WIDGET(reject), cancel);
           g_list_free(buttons);
-          gtk_widget_set_visible(row.actions, accept || cancel);
+          gtk_widget_set_visible(row.actions, accept || cancel || entry.can_reveal);
           if (entry.file_phase == Conversation::FilePhase::kSaved)
             Style(row.bubble, "wrd-saved");
           if (entry.file_phase == Conversation::FilePhase::kFailed)

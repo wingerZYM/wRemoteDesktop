@@ -4,19 +4,13 @@
 
 小版本先检验变更涉及的行为。**续期、超时和收件重叠默认使用模拟时间。** 设备脚本按下表选用。后文保留专项复现步骤，不能把所有命令依次执行当作发布流程。
 
-在匹配的 Chromium `src` 下使用独立的 Release 测试目录。以下示例适用于本机 Linux x64，其他平台沿用[构建说明](build.md)中的工具链和 GN 参数。已有测试目录保留其 `args.gn`。生成范围需要含客户端目标，内嵌许可生成器会查询 `wRemoteDesktop` 的依赖。
+在匹配的 Chromium `src` 下使用[固定测试目录](build.md#复用构建目录)。Linux x64 需要 GTK 3 和 GStreamer 开发头文件。其他平台按工具链选择目标。报告在缓存外单独保存。
 
 ```sh
-D=out/wrd-qa
-# 新目录需要 GTK 3 和 GStreamer 开发头文件。已配置的目录保留原参数
-if test -s "$D/args.gn"; then
-  buildtools/linux64/gn gen "$D" --root-target=//remote_desktop '--root-pattern=//remote_desktop/*'
-else
-  GST=${GST:-/usr/include/gstreamer-1.0}
-  buildtools/linux64/gn gen "$D" --root-target=//remote_desktop '--root-pattern=//remote_desktop/*' \
-    --args="is_debug=false is_component_build=false is_official_build=true icu_use_data_file=true optimize_for_size=true symbol_level=0 chrome_pgo_phase=0 use_remoteexec=false wrd_gstreamer_include_dir=\"$GST\""
-fi
-third_party/ninja/ninja -C "$D" wrd_unittests
+D=out/wrd-test/linux-x64
+GST=${GST:-/usr/include/gstreamer-1.0}
+python3 -B remote_desktop/tools/build.py --profile test --platform linux-x64 \
+  --gstreamer-include-dir "$GST"
 Q=$(mktemp -d)
 python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --output "$Q/quick" --shuffle
 ```
@@ -26,7 +20,7 @@ python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --output "$Q/quick" --s
 | 变更或问题 | 最小回归 | 需要额外证据的条件 |
 | --- | --- | --- |
 | 启动、取码、连接状态、首帧前拒绝、停止、换码、设置或脱敏 | `quick` 中的启动器、配置、数据通道、诊断和 ICU | 改了系统拉起、进程间通信、归档或安装时补对应原包短测 |
-| 继续共享、按钮延迟、输入暂停、聊天编辑、收件和到期 | `quick` 中的 `continue_timer_test`，按 15、30、60 分钟参数化 | 变更系统休眠、时钟、原生事件循环，或模拟与实机不一致时，仅补受影响方向 |
+| 继续共享、按钮延迟、输入暂停、聊天编辑、收件和到期 | `quick` 中的 `continue_timer_test`，按 15、30、60 分钟参数化，另测不限时共享 | 变更系统休眠、时钟、原生事件循环，或模拟与实机不一致时，仅补受影响方向 |
 | Linux 设置、共享条、输入、绘制、选址及显示菜单 | `ui` 在私有 Xvfb 和 D-Bus 上跑 | 物理多屏、窗口合成、系统授权和 Wayland 门户需目标桌面 |
 | 双向聊天和文件协议 | `peers` 按成功、空文件、拒收、双方取消、断开、重名和两种聊天模式跑 9 组双向传输 | 管道和文件选择用替身。真实 ICE、系统剪贴板、原生另存和旧包权限交集单独核验 |
 | 视频、音频与反馈 | `quick` 中的码率、反馈、Pacer、声音授权和模拟设备。按需跑编解码 GTest | 硬件、音频回环、跨网、真实容量变化与持续绘制保留设备或网络证据 |
@@ -38,7 +32,8 @@ python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --output "$Q/quick" --s
 "$D/continue_timer_test" --gtest_shuffle --gtest_repeat=10
 
 # Linux 隔离界面和本地双端。跨基线时将 PEER 设为另一条线的同平台 GN 目录
-third_party/ninja/ninja -C "$D" wrd_ui_tests upload_peer_test
+python3 -B remote_desktop/tools/build.py --profile test --platform linux-x64 \
+  --gstreamer-include-dir "$GST" --test-target wrd_ui_tests --test-target upload_peer_test
 python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --suite quick --suite ui \
   --suite peers --peer-bin "${PEER:-$D}" --output "$Q/regression" --shuffle
 ```
@@ -46,6 +41,10 @@ python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --suite quick --suite u
 `ui` 需要 `xvfb-run`、`dbus-run-session` 和可用的软件 OpenGL。文件测试每场有独立临时目录，两个端点分别写 XML。18 场对应 36 个端点结果。Windows 和 Mac 原生窗口 GTest 按后文的会话条件运行，使用 `--gtest_output=xml:文件路径` 留存结果。需要真实设备的模式显式选择，例如 `--check-vea-rates`，缺少兼容硬编码器按跳过处理。独立设备程序仍保留原有的特殊返回码。
 
 ### 模拟时间和证据范围
+
+[文件收发 GTest](../tests/upload_flow_test.cc)在 Linux 快速测试中运行。它使用两端实际的文件协议、顺序读写和临时目录，模拟选址和有序消息的单程 50 ms 延迟。8 MiB 文件按 32 KiB 分块，旧版逐块确认，新版最多允许 8 块未确认。接收方同意且目标已打开才授予额度。发送端每收到一次按顺序的写入确认才能补发一块。元数据或初次确认没有 `window_chunks` 时按单块处理，不改文件通道名。
+
+从发起请求到最终回执计时。在没有额外磁盘和链路瓶颈的固定对照中，新版耗时应不超过单块的一半，未确认文件数据不超过 256 KiB，最终字节必须一致。XML 记录 `elapsed_ms` 和新版的 `peak_unconfirmed_bytes`。另测卡片速度归零、空文件、延迟批准、异常确认、写入积压、取消清理、保存冲突及文件停滞期间的聊天。模拟耗时不能推算公网速度。用 `--suite peers` 配对升级前后的二进制核对旧协议双向互通。
 
 [续期测试](../tests/continue_timer_test.cc)使用 Chromium `base::test::TaskEnvironment::TimeSource::MOCK_TIME` 和 `FastForwardBy`，驱动与客户端同源的定时器和实际收件逻辑。校验提醒前 1 毫秒、准点暂停、159 的 1999 和 2000 毫秒按钮边界、138 的即时可用、续期后重新起算、5 分钟前 1 毫秒及准点断开。分别覆盖先收件或先续期、拒绝、取消、到期后迟到回调及销毁。用 GMock 检查输入暂停顺序。模拟时间只进测试二进制，未改变产品超时或授权流程。
 
@@ -302,7 +301,7 @@ python3 -B tests/verify_vm_mac_regression.py --inputs "$CANDIDATE_ROOT" --events
 
 ## 设置缩放与键盘导航
 
-在两个基线上分别打开中英文设置。把「继续共享提醒」改为另一档，访问四页后回到常规页。确认草稿仍在，未连接时「本次会话」不能保存。检查 Tab 和 Shift+Tab 顺序，跳过只读项。Esc 后重开应看到旧值，选中「保存」后按回车应写入新值。
+在两个基线上分别打开中英文设置。把「继续共享提醒」改为另一档，访问四页后回到常规页。确认草稿仍在。选中「不限时共享」时，说明应提示仍需逐次确认连接、可随时停止。未连接时「本次会话」不能保存。检查 Tab 和 Shift+Tab 顺序，跳过只读项。Esc 后重开应看到旧值，选中「保存」后按回车应写入新值。
 
 - Windows 在隔离桌面运行 `win_settings_test.exe`。进程使用临时用户目录，在同一窗口依次发送 96、120、144、192、288、120、96 DPI 的 `WM_DPICHANGED`，核对工作区边界、控件重叠、当前文字尺寸和焦点。工作区过小时记录实际采用的 DPI。随后运行上面的 `verify_support_windows.py`，从首页打开设置，向焦点控件发送左右方向键、Tab 和 Esc，再重开截图。用 `verify_windows_unified.py` 复测切换角色、默认拒绝和返回首页。
 - Linux 只在专用 Xvfb 中使用 `--keyboard`。以下命令用 XTEST 操作页签、选择提醒时长和保存，用 AT-SPI 检查控件边界和焦点，并继续验证连接中的语言切换。第二组只放大字体，第三组放大整个 GTK 界面。
@@ -400,9 +399,9 @@ python3 -B tests/verify_preferences_storage.py --bin "$A_TEST" --peer-bin "$B_TE
 
 沿用上面的 `A`、`B` 和 `SERVER`，每次使用新建的日志目录。脚本自行启动私有 Xvfb 和回环信令。仅在验证虚拟显示器、本轮 Host 进程、可执行文件、角色及窗口归属后操作本机确认。不要在真实桌面运行自动确认。产品计时保持原样，键鼠活动不会推迟提示。
 
-先运行 `preferences_test` 核对默认值、旧语言迁移、并发保存、损坏文件和显式视频参数。Linux 的 `continue_timer_test` 使用模拟时钟验证 15、30、60 分钟的重复确认、输入暂停和到期，以及断开后的回调。用 `xvfb-run -a dbus-run-session -- /usr/bin/python3 -B tests/verify_ui_language.py --bin "$A"` 验证改语言时保留输入与进行中的连接。两个客户端均为 2.3.9 时，给 `verify_linux_unified.py` 加 `--preferences` 复测跨基线偏好、共享期间写锁、临时选择和换码恢复。
+先运行 `preferences_test` 核对默认值、旧语言迁移、并发保存、损坏文件和显式视频参数。Linux 的 `continue_timer_test` 使用模拟时钟验证 15、30、60 分钟的重复确认、输入暂停和到期，以及断开后的回调。选「不限时共享」后用模拟时钟推进 7 天，再手动暂停 24 小时，检查没有续期提示或超时断开，恢复键鼠仍需本机操作。下一次确认改回 30 分钟，检查到时提示和 5 分钟未确认断开。用 `xvfb-run -a dbus-run-session -- /usr/bin/python3 -B tests/verify_ui_language.py --bin "$A"` 验证改语言时保留输入与进行中的连接。两个客户端均为 2.3.9 时，给 `verify_linux_unified.py` 加 `--preferences` 复测跨基线偏好、共享期间写锁、临时选择和换码恢复。
 
-给 `verify_linux_calls.py` 加 `--prefer-codec h264 --receive-mbps 2` 或 `--prefer-codec av1 --receive-mbps 5` 可核对直连首帧和发送端实际设置的上限。
+给 `verify_linux_calls.py` 加 `--prefer-codec h264 --receive-mbps 2`、`--prefer-codec av1 --receive-mbps 5` 或 `--prefer-codec vp9` 可核对直连首帧和发送端实际设置的上限。
 
 仅在需要原包真实计时时选择到期或单次确认。以下每条命令只跑 A Host → B Viewer，交换 A、B 后用新目录复测。首帧后约 30 分钟出现提示，`--expire` 不操作提示并检查约 5 分钟后的自然退出。确认测试显式指定 `--renewals` 及预期次数，等待按钮可用后点击，按上次确认重新计时。
 
@@ -542,6 +541,89 @@ python3 -B tests/adaptive_preflight.py --client "$A/wRemoteDesktop" --controller
 
 按生效时刻统计 3 Mbit/s 全段，含开始、不含结束。每 50 ms 取当前采样时间减屏上帧生成时间，重复帧继续计龄。相邻采样间隔须大于 25 ms 且小于 75 ms，首尾覆盖和总点数允许一个周期加 5 ms 的误差。无法匹配、逆序、未来帧和断档均报错。场内 P95 取升序第 ⌈0.95 × 点数⌉ 项。退出码 0 表示数据通过核对。另查 `on_sessions_with_cut`、逐场 `cuts_in_stage` 和 `recovery.status`。未降档无法评估上限恢复，实际降档后未恢复计失败。硬件、前台时钟误差、真实绘制与跨轮收益另按[实机矩阵](#实机矩阵)验收。
 
+#### 跨机 V1 预检
+
+[预检工具](../tests/adaptive_preflight.py)读取已采集的合成画面数据。需要先有双端报告、带连续编号的运动源、Viewer 前台读数、校时探针和限速生效记录。它不连接设备，也不会代替现场采集。先记录允许的校时误差和漂移，再固定 159 的 Intel Mac 和 Windows x64 各自的解包可执行文件。只做一组 ABBA，A 同时提供默认策略对照。显式关闭和观察各单独建一场。按下列顺序提供六份互相独立的报告。
+
+```sh
+python3 -B tests/adaptive_preflight.py --series v1 --controller "$CONTROLLER" \
+  --host-client "$MAC_CLIENT" --viewer-client "$WIN_CLIENT" \
+  --max-error-us "$ERROR_US" --max-drift-ppm "$DRIFT_PPM" \
+  off.jsonl observe.jsonl a1.jsonl b1.jsonl b2.jsonl a2.jsonl
+```
+
+- 六场均使用上文的报告格式。首行加 `"baseline":"159"`、`"platforms":{"host":"mac-x64","viewer":"win-x64"}`，`binaries` 按 Host、Viewer 顺序填 SHA-256。要求版本一致、双方 TURN/TCP、3840 × 2160、H.264 硬编且路径一致。使用对应 159 的 `adaptive_video_test` 回放控制器。
+- 四场 ABBA 的时间线另含相同顺序的 `binaries`、`foreground=true`、`decoder_backend=D3D11`，按原始诊断核对全场。保留 `samples_sha256`。限速、源帧与结束时刻使用 Host 采样时基，`viewer` 使用 Viewer 本端单调时钟。时间均为整数微秒。
+- `clock` 至少两组，每组按顺序写入 `[Host 发送, Viewer 收到, Viewer 发出, Host 收到]`。用两端中点估计偏移，扣除处理时间后取单程误差上界，按相邻探针分段线性校正漂移。必须覆盖整场和全部读数，不外推。误差上限应小于半个采样周期。超出声明范围、无法确定帧的先后、源编号缺失或任一档缺样时停止。完整时段与每档分别检查，防止边界漏采。
+- 输出每档样本数、新帧数、画面年龄 P95 和校时结果。两场 B 均须在 3 Mbit/s 档实际降档，限速解除后恢复目标上限及原首传速率的 85%。降档前和最后一档须有对应阶段生成的新画面。退出码 0 表示满足进入正式对照的预检条件，1 表示恢复失败，2 表示证据不足、未触发或输入有误。合成自测只核对工具，不代表实机通过或收益达标。
+
+##### V1 采集和窗口检查
+
+先在 Windows 运行下列只读检查。它按 Viewer 的窗口样式、菜单、工作区和每屏 DPI 计算可用客户区。没有一块屏能容纳 3840×2160 时返回 2，停止准备。窗口边框、菜单和任务栏都占空间，标称 4K 的显示器也要实测。还要确保 Viewer 启动时使用合格的工作区。首帧后移到更大的屏幕不能补救首帧缩图。
+
+```powershell
+python -B tests/v1_viewer_win.py --check-display
+```
+
+Mac 在 TURN/TCP 下按 Viewer 的窗口等比缩图，并按编码尺寸限制码率。2.3.9 的 159 原包实测，即使桌面采集为 3840×2160，1904×973 可用区也只得到 1728×972 的首帧。按 30 fps 计算，像素预算为 1728 × 972 × 3 = 5,038,848 bit/s。固定到 1600×900 后为 4,320,000 bit/s。两项都低于预设的 5,500,000 bit/s。检查原始桌面、实际编码、PeerConnection 与 Sender 四处数据，不能只看硬件能力。保持原包默认缩放，不加 `--wrd-viewport-scale=native`。
+
+**Windows 临时显示器。** 2.3.9 的 159 已用 Windows 11、Intel UHD 770 和 5120×2880 虚拟主屏验证。在 250% 缩放下可用客户区为 5088×2623。原包首帧 3840×2160，D3D11 硬解，Mac VEA 硬编，固定上限 5,500,000 bit/s。下次如已有合适主屏，可直接跳过驱动操作。
+
+1. 先用普通权限记录当前显示器身份、相对位置、主屏、工作区和原有驱动。检查 Mac 权限、合成卡、签名、信令、时钟和回收条件。需要临时显示时，按本轮授权在专用测试时段操作，主屏改变可能使现有窗口和任务栏移位。
+2. 本轮只取 [VirtualDrivers 26.12.3 的 x64 纯驱动包](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3)。归档 SHA-256 为 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`。Windows 验证目录文件和 DLL 的签名者均为 SignPath Foundation。已有同名设备、驱动或配置时停止，避免替换。无需添加证书、调整签名检查或安装常驻控制端。
+3. 提权仅用于本批显示设备的接入和回收。使用 [SwDeviceCreate](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdevicecreate) 和原生回调，核对实际设备实例、绑定的 INF、唯一新增的屏幕与原有布局。该版驱动的虚拟屏声明为 HDMI。仅凭接口类型不能判断归属。
+4. 仅扩展桌面时 Viewer 仍可能在原主屏计算首帧尺寸。使用 [SetDisplayConfig](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setdisplayconfig) 验证并临时平移活动路径，使新增屏位于原点。保留实体屏的模式和相对位置，不保存新拓扑。重新检查主屏和可用区后再启动普通权限的客户端。窗口未激活时只允许在实际非客户区内检测标题栏，点击前再次检查窗口所属进程、遮挡和 `HTCAPTION`，禁止按固定像素猜测。
+5. 多场复用同一设备和受限管理进程。采集工具故障可以在同一批次内短时保留显示环境复核。样本不合格或达到停止条件时结束。正常退出、超时和调度器失联都应触发回收。先结束会话，再还原主屏、关闭本次设备句柄、移除本批设备与新引入的驱动、删除临时配置。独立复核原双屏和授权状态。不得按驱动名批量卸载。
+
+**采集流程。**
+
+- 在已授权的 Mac 测试控制台编译[合成卡](../tests/v1_card_mac.m)，使用 `clang -fobjc-arc -framework Cocoa tests/v1_card_mac.m -o card`。用 `./card --synthetic-4k` 启动。要求仅一块 3840×2160、倍率 1 的屏幕。只在合成卡完整覆盖时确认共享。卡片按约 25 Hz 更新，标准输出每行是帧号和绘制时刻。Host 日志与探针必须同用 `CLOCK_MONOTONIC_RAW` 微秒。结束时先停止共享，再关闭卡片。
+- 在专用 Windows 目录把[前台读数工具](../tests/v1_viewer_win.py)与核验过的程序放在一起。指定 `--left X --top Y` 选择可用区内的窗口左上角。可选 `--focus-title` 只在验证进程、窗口类和非客户区标题命中后尝试激活。通过管道传入本机测试信令的一次性邀请，禁止写入命令行和报告。读到 `ready` 后可在会话前后发送 `clock`，收到 `clock` 和两个微秒时间戳。最后发送 `quit`。工具以 50 ms 周期记录前台双行互补标记，保留重复帧和无法解码的空值，不存屏幕图像。`--marker-check` 仅供 1600×900 短测。
+- 专用调度器负责授权、原包核对、信令、中继和自动回收。[采集模块](../tests/v1_capture.py)提供 `probe(host, viewer)`，回调发送指定命令并等待对应时间戳。Host 在收到 `clock` 和 `done` 时各返回一个本地时间戳。每组保留 9 个探针，分别选扣除处理时间后往返最短的跨端探针和往返最短的中继至 Host 探针。每场开始前、进行中每 30 秒及结束后校时。短于 30 秒的工具检查在首尾校时。预先固定误差 5000 µs、漂移 200 ppm。
+- 每场独立目录保留 `host.jsonl` 和 `viewer.jsonl`。Host 使用 `["source",微秒,帧号]` 及 `["event",微秒,状态行]`，只记录诊断、选路和视频等非敏感状态。Viewer 直接保留探针标准输出中的窗口、状态和读数。另存 `clock.jsonl` 每行一组探针，`limits.csv` 每行中继实际生效的单调毫秒和 kbit/s。将调度器的计量起止微秒 `begin`、`end`、模式 `mode` 及两端摘要列表 `binaries` 写入 `trial.json`。
+- 以 Host 收到各样本时刻减去 `elapsed_ms` 的中位数估算采样零点。只在探针之间内插。首档起点取计量开始与中继生效的较晚者。用下列命令复核读数。省略 `--write-trace` 仅打印采集摘要。仅合格的窗口、首帧、硬编尺寸和初始上限允许导出样本与时间线。采集摘要不能替代独立的双端会话报告和上文的六场判定。
+
+```sh
+python3 -B tests/v1_capture.py "$TRIAL" --max-error-us 5000 --max-drift-ppm 200 \
+  --write-trace "$SESSION/001-01-default.jsonl"
+```
+
+##### 丢包估计器模拟时钟对照
+
+[专项 GTest](../tests/webrtc_loss_recovery_test.cc)只在研究 WebRTC 丢包恢复或相关上游行为变化时运行。它独立于日常测试清单和发布验收。在对应基线的 Chromium `src` 运行，`GST` 指向本机 GStreamer 头文件目录。
+
+```sh
+python3 -B remote_desktop/tools/build.py --profile test --platform linux-x64 \
+  --gstreamer-include-dir "${GST:-/usr/include/gstreamer-1.0}" \
+  --test-target webrtc_loss_recovery_test
+Q=$(mktemp -d)
+out/wrd-test/linux-x64/webrtc_loss_recovery_test --gtest_output="xml:$Q/loss.xml"
+```
+
+用 WebRTC 模拟时钟每 250 ms 产生一批反馈，保持包时间、大小和延迟估计一致，比较有无丢包和三档确认吞吐量。两线均测上游默认参数，159 另用实际的 `DesktopFieldTrials` 检查 Host 常规路径。XML 记录丢包后、低确认 92 秒后及各档末值。测试只观察估计值和填充请求状态，不统计实际流量。比较确认吞吐量分档时，分别记录丢包限制是否解除及解除时间。
+
+同一程序还会把逐包反馈送入 `GoogCcNetworkController`。对照组无丢包，试验组有一秒丢包。分别省略或补入一份有效的 RTCP 接收报告，读取随后 21 秒的发包器配置峰值。XML 的 `without_rr_bps` 和 `with_rr_bps` 表示这两种输入下的最高填充速率，不能当成网络上传量。比较不同版本时，固定反馈时序并注明 Chromium 和 WebRTC 修订。
+
+##### 固定上限的周期探测对照
+
+本项已结束，以下仅供复现。两组均关闭丢包恢复额外填充，`native` 只恢复上游探测间隔。仅用于 159 的 mac-x64 Host，沿用 V1 合成画面、Windows Viewer 和中继计量。先在对应 Chromium src 构建 `test` 配置的 Release 客户端，再用[独立构建脚本](../tests/build_alr_trial.py)在全新私有目录中重编所需的对象副本、链接并签名。不要打包分发或覆盖原缓存。
+
+```sh
+python3 -B remote_desktop/tools/build.py --profile test --platform mac-x64 \
+  --mac-toolchain-args ../wrd-mac.gn --test-target wRemoteDesktop
+python3 -B remote_desktop/tests/build_alr_trial.py --output "$NEW_TRIAL_DIR"
+```
+
+两端文件摘要保持不变。Host 不传自适应参数，PeerConnection 和 Sender 全程固定 5.5 Mbit/s。每场重启会话，只在测试子进程设 `WRD_TEST_ALR=current`（30 秒）或 `native`（移除覆盖）。按 30、5、5、30 秒顺序运行，比较同一场降速前的首传基准与解除限速后的连续至少 5 秒窗口。每档计划 46 秒。五档结束后停止刷新合成卡并记录 Host 的 `["idle",微秒]`，等 5 秒再独立计量 60 秒。静止尾段不参与运动画面判定。
+
+仅从 Host 标准错误中提取 `P1` 数值行，转为 `["probe",微秒,事件,数值…]` 写入对应的 `host.jsonl`。保留完整时钟、源帧、实际限速时刻与两端摘要。端到端测量另需屏幕读数及全程 D3D11 解码和呈现。回到仓库后运行[分析工具](../tests/alr_probe_report.py)，核对真实间隔、应用受限时长、探测簇、反馈估算和实际采用次数。探测簇按创建时间归属，采用次数按反馈时间归属。静止开销按成功发送的 RTP 填充包字节计，不含外层协议。这里不做 V1 放行判定。
+
+```sh
+python3 -B tests/alr_probe_report.py "$TRIAL" --interval 5 --sha256 "$HOST_SHA" "$VIEWER_SHA"
+```
+
+**虚拟机只测发送端。** 客体无法提供 4K 客户区且只有软解时，独立构建加 `--sender-4k`。在测试 Host 内将有效的 Viewer 视口请求统一替换为 3840×2160，并记录原请求和替代值。两组共用同一个测试程序，Mac 仍需实际的 4K 合成画面。客体使用原版 Viewer 和 896×504 客户区，记录窗口、首帧、解码诊断及正常退出，无需采集逐帧读数。分析时加 `--sender-only`，检查双端选路、4K 首帧、实际硬编尺寸、固定双上限及中继到 Host 的校时。结果不含画面年龄。不得与实机样本合并，也不用于判定 V1、Viewer 流畅度或硬解能力。
+
 #### 中继选路和编码回退
 
 在同版和跨版配对中分别测两个方向。脚本默认使用 TCP，可通过 `--transport udp` 改用 UDP。两端所有 ICE 选路都须显示本地和远端候选为 relay，且各自的中继传输协议与预期一致。日志中 `ice.host` 和 `ice.viewer` 按本地候选、远端候选、传输协议的顺序记录。只有双方通过检查后才记录成功或中断退出。
@@ -560,7 +642,8 @@ done
 python3 -B tests/session_report.py "$logs"/*.jsonl
 ```
 
-- `--prefer-codec h264` 或 `av1` 写入 Viewer 临时偏好。检查实际的 `codec`，在缺少对应解码器时验证能否协商其他格式。默认与显式关闭自适应时，逐样本检查连接和 Sender 上限，取信令上限、已配置的接收上限及 TCP 的 5.5 Mbit/s 上限中的最小值。UDP 不套用 TCP 上限。限速值与实测吞吐量分别记录。
+- `--prefer-codec h264`、`av1` 或 `vp9` 写入 Viewer 临时偏好。对照实际编码时必须核对 `codec` 和 `backend`，协商成其他格式的场次只作回退记录。中继用例指定 `vp9` 时要求 Host 输出 VP9、后端为 libvpx，且 Viewer 报告成功解码（`vp9_decoded=true`）。显式 `--h264-only` 仍优先。VP9 走软件路径，不要求硬编失败记录。
+- 默认与显式关闭自适应时，逐样本检查连接和 Sender 上限，取信令上限、已配置的接收上限及 TCP 的 5.5 Mbit/s 上限中的最小值。UDP 不套用 TCP 上限。限速值与实测吞吐量分别记录。
 - 在具备硬编的机器上加 `--expect-hardware vea` 或 `--expect-hardware native`，要求对应路径确实编码出帧。在硬编不可用的对照组加 `--expect-software`，要求同一编码格式有软件回退原因和软件编码出帧记录。`fallback.vea` 表示从 VEA 尝试原生后端，单有这条记录无法证明已切换到软件。中断测试只等待首帧和通道建立，不与后端断言合用。
 
 #### 隔离 TURN/TLS 443
@@ -605,7 +688,16 @@ python3 -B tests/session_report.py "$logs/tls.jsonl"
 - 仅在远端为 `prflx` 时，1.5 秒后复核一次当前选中候选对。须有唯一的传输、相符的选路次数、本端类型及完整的成功候选对。新选路或停止会话会取消旧复核。仍不能确认时保留原值。复核成功单独记录 `ICE_RESOLVED` 与 `ice_resolved_remote`，保留本端协议及原始类型。该事件只修正本地诊断，不重启绘制窗口，不触发选路或调码。
 - 多段对照可先仅允许两端中继，再放通单边中继，最后恢复直连。每段对齐双端选路后核对 Host 上限和发送器写入，单独列出落在双方选路之间的样本。足够长的阶段再核对超过 5 秒后的接收与绘制。候选补全记录另存于诊断日志，保留原始 `ICE_SELECTED` 供单次切换检查。不能用补全、丢弃中间事件或重新分场取得通过。
 
-[离线检查器](../tests/verify_route_switch.py)用于固定策略下的一次直连与中继互切。按[合成样例](../tests/test_route_switch.py)整理双端事件，再运行 `python3 -B tests/verify_route_switch.py timeline.jsonl`。默认中继上限 12000 kbit/s，另有信令或接收限制时分别传入 `--limit-kbps` 和 `--receive-mbps`。
+**有 Viewer 首帧的记录优先用 GTest。** 以 `FIRST_FRAME` 为界，双方在此之前确定的路径属于建连。Viewer 使用本机时间，跨端比较扣除双方误差。起点不明、选路跨越边界、换连接、额外切换或缺少有效绘制均不能通过。候选补全 `ICE_RESOLVED` 不单独计次。Host 样本逐条核对路径、写入与上限，过渡期的零值保留并单独计数，恢复窗口从双方选路后的有效 Host 样本开始。切换前后均须超过五秒统计窗口且接收和绘制同时为正。
+
+从 Chromium `src` 对已知摘要的单次公网 UDP 阻断记录运行以下命令。可重复传 `--receipt`。使用验收清单中已冻结的原始摘要。该入口核对两端程序、校时、阻断、停止和清理，仅支持固定 12 Mbit/s 策略，单独输出报告，保留原批次判定。
+
+```sh
+python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --suite playback \
+  --receipt "$RECEIPT" "$SHA256" --output "$Q/playback"
+```
+
+**历史严格口径。** 缺少明确首帧的旧记录只能按原口径重放，不用首次正绘制推测首帧。[离线检查器](../tests/verify_route_switch.py)用于固定策略下的一次直连与中继互切。按[合成样例](../tests/test_route_switch.py)整理双端事件，再运行 `python3 -B tests/verify_route_switch.py timeline.jsonl`。默认中继上限 12000 kbit/s，另有信令或接收限制时分别传入 `--limit-kbps` 和 `--receive-mbps`。
 
 每行一个 JSON 对象。用测试记录中的匿名整数标记同一场 `session` 和每端本次 `connection`，重连必须换号。写入 `role`（`host` 或 `viewer`）、`event` 和统一单调时间轴的 `at_ms`，保留两端的原始时间依据和断开事件。时间无法对齐时保留缺口。不要写入协助码、地址或凭据。
 
@@ -630,6 +722,16 @@ python3 -B tests/session_report.py "$logs/tls.jsonl"
 - 同场共用匿名整数 `session` 和匿名 `run`。后者以 `run-` 加字母开头，只用字母、短横线和数字。每端只有一次 `connection`，新连接另存。实测使用 `field`，合成对照使用 `synthetic`。两端来源必须一致。
 - 把本端单调时间按 `unit` 从 `ms` 或 `us` 换算成整数毫秒，再加有符号 `offset_ms`。两端需事先对齐到同一时基。`error_ms` 是覆盖整个时段的误差上界，含校准误差、漂移和取整。缺校时依据时停止，不能用零补齐。程序只验证已记录的时间关系。
 - 后续每行依次写本端整数时间、事件名、事件内容，用空格分隔。例如 `300 ICE_SELECTED local=host remote=srflx transport=udp`。两端都记录完整的 `ICE_SELECTED`，Host 保留 `VIDEO_SAMPLE` 原始 JSON，Viewer 保留 `DIAG` 的路径、协议和两项帧率。可附带 `VIDEO_LIMIT`、`VIDEO_SENDER_LIMIT` 成功状态。保留断开和重连标记，未知事件、写入失败或第二个文件头都会终止检查。
+
+新记录在 Viewer 日志中单列首次收到有效画面的时间，例如 `735 FIRST_FRAME`。从 Chromium `src` 执行以下命令，保留原始文件及各自的摘要。整理成功仅表示输入结构可用，切换和恢复由 GTest 判定。
+
+```sh
+python3 -B remote_desktop/tests/normalize_route_switch.py --playback \
+  --host host.log --viewer viewer.log --output "$Q/playback.in"
+"$D/release_acceptance_test" --network --gtest_output="xml:$Q/playback.xml" < "$Q/playback.in"
+```
+
+没有首帧事件的旧格式仍可在仓库下运行以下命令。
 
 ```sh
 python3 -B tests/normalize_route_switch.py --host host.log --viewer viewer.log --output timeline.jsonl
@@ -1113,7 +1215,7 @@ WRD_TEST_VIEWER_FOCUS=1 ./mac_conversation_panel_test
 
 Linux 和 macOS 的 Host 及离屏测试默认使用 `WRD_HOST_ENCODER=auto`。设置为 `vea` 可跳过原生兼容路径，设置为 `native` 可跳过 Chromium VEA。两种模式都保留同格式软件回退。用 `VIDEO_ENCODER_PATH` 确认实际硬编出帧，用 `VIDEO_VEA_FALLBACK` 和 `VIDEO_ENCODER_FALLBACK` 区分重试原生硬编和切到软编。
 
-在 `linux_host_codec_test` 或 `mac_host_codec_test` 后加 `--continuous` 验证 AV1 和 H.264 各 90 帧。另跑一次 `--check-vpx --continuous`，通过 Host 和 Viewer 的格式列表与编解码工厂，验证 VP8、VP9 Profile 0 各 90 帧的关键帧、差分帧、RTP 时间戳、像素和中途变更目标码率。这项测试不经过网络协商，不用于比较性能。单独加 `--check-encoder-retry` 模拟 H.264 硬编出错、超时和迟到回调，验证原帧重试及软件关键帧恢复。Linux 验收脚本的 `--av1`、`--h264` 可分别指定 `hardware`、`vea`、`native` 或 `software`。例如 `python3 tests/verify_linux_host_codecs.py <测试程序路径> --av1 software --h264 vea` 要求 AV1 软编、H.264 通过 VEA 硬编。
+在 `linux_host_codec_test` 或 `mac_host_codec_test` 后加 `--continuous` 验证 AV1 和 H.264 各 90 帧。另跑一次 `--check-vpx --continuous`，通过 Host 和 Viewer 的格式列表与编解码工厂，验证 VP8、VP9 Profile 0 各 90 帧的关键帧、差分帧、RTP 时间戳、像素和中途变更目标码率。同一测试程序中的 `DecoderFormatsTest` 核对自动排序、VP9 Profile 0 优先、缺少该格式时的回退和显式 H.264 限制。上述测试不经过网络协商，不用于比较性能。单独加 `--check-encoder-retry` 模拟 H.264 硬编出错、超时和迟到回调，验证原帧重试及软件关键帧恢复。Linux 验收脚本的 `--av1`、`--h264` 可分别指定 `hardware`、`vea`、`native` 或 `software`。例如 `python3 tests/verify_linux_host_codecs.py <测试程序路径> --av1 software --h264 vea` 要求 AV1 软编、H.264 通过 VEA 硬编。
 
 - **Windows** · `windows_h264_test.exe --require-viewer-hardware` 检查 AV1、H.264 连续解码、像素和回退。另在隐藏测试桌面运行 `windows_h264_test.exe --require-av1-hardware`。退出码 2 并提示无兼容配置时，记录当前环境无法创建 1280×720、30 fps 的 AV1 VEA，换设备再测。退出码 0 且有 `PASS strict AV1 GPU first frame and midstream fallback` 才可计入硬编首帧、注入报错与超时后的同格式软编回退及解码。真实故障后的端到端恢复另验。
 - **macOS** · `mac_host_codec_test` 验证 Host 编码器，`mac_host_codec_test --viewer-decoder` 检查解码器输出、RTP 时间戳与关键帧恢复，可在无桌面的会话运行。
@@ -1147,7 +1249,7 @@ python3 tests/replay_video.py diagnostics.zip --expect-limit-bps 5500000 > repla
 | 层次 | 核对方法 |
 | --- | --- |
 | 连接与 Sender | `limit_bps`、`limit_ok` 对应连接写入。`sender_count`、`sender_failures` 统计本轮连接设置以来的视频 Sender 写入次数和失败次数。`sender_limit_bps`、`sender_ok` 对应最后一次写入。 |
-| 编码 | 对齐 `requested_video_bps`、`adjusted_video_bps`、`encoder_request_bps` 和 `encoded_bps`。前两项来自 WebRTC 的 SetRates。后两项分别是最近编码请求和本区间的实际编码产出。检查 `encoder_path` 与 `encoder_backend`。 |
+| 编码 | 对齐 `requested_video_bps`、`adjusted_video_bps`、`encoder_request_bps` 和 `encoded_bps`。前两项来自 WebRTC 的 SetRates。后两项分别是最近编码请求和本区间的实际编码产出。VP9 的请求记录在 Chromium VPX 码率过滤之前，内部目标可能不同。检查 `encoder_path` 与 `encoder_backend`。 |
 | 发网 | 本项目的两条 WebRTC 基线已把 RTX 负载合入发送字节。先减去重传得到首传。`retry_pct` 的分母为首传和重传之和，零流量时留空。RTP 负载不含音频、包头和 TURN 开销。 |
 | 分段 | `baseline` 表示建立基准或样本不可比较。`idle` 表示区间内无编码帧且无 RTP 负载。其余有效区间标为 `active`。缺少 RTT 或带宽估计时留空。离线回放不改变连接上限。 |
 

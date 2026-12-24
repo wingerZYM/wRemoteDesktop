@@ -1,3 +1,4 @@
+#include "remote_desktop/shared/conversation.h"
 #include "remote_desktop/app/support/ui.h"
 #include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/viewer/viewer_window.h"
@@ -165,9 +166,11 @@ class Window final : public ViewerWindow {
   void Pump() override {
     if (!first_frame_) {
       loc::RefreshLanguage();
-      if (language_ != loc::EffectiveLanguage()) {
+      const bool paused = remote_desktop::ChatChannel::ViewerPaused();
+      if (paused_ != paused || language_ != loc::EffectiveLanguage()) {
+        paused_ = paused;
         language_ = loc::EffectiveLanguage();
-        gtk_window_set_title(GTK_WINDOW(window_.get()), loc::WindowTitle(Id::kDesktopTitle).c_str());
+        gtk_window_set_title(GTK_WINDOW(window_.get()), loc::WindowTitle(paused ? Id::kDesktopPaused : Id::kDesktopTitle).c_str());
         gtk_menu_item_set_label(GTK_MENU_ITEM(menu_item_.get()), Tr(Id::kDisplay));
         gtk_menu_item_set_label(GTK_MENU_ITEM(disconnect_.get()), Tr(Id::kDisconnect));
         gtk_menu_item_set_label(GTK_MENU_ITEM(send_.get()), Tr(Id::kSendFile));
@@ -458,6 +461,7 @@ class Window final : public ViewerWindow {
   raw_ptr<GtkWidget> send_ = nullptr, result_ = nullptr;
   raw_ptr<GtkWidget> menu_item_ = nullptr;
   raw_ptr<GtkWidget> display_menu_ = nullptr;
+  bool paused_ = false;
   loc::Language language_ = loc::Language::kSystem;
   unsigned menu_revision_ = 0;
   bool rebuilding_menu_ = false;

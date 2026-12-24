@@ -337,7 +337,8 @@ NSTextField* Label(NSView* parent,
   if (_hostPage || _child) {
     return;
   }
-  _result = Id::kEmpty;
+  if (_result != Id::kSaveUnconfirmed)
+    _result = Id::kEmpty;
   _viewer.InputChanged(base::SysNSStringToUTF8(_entry.stringValue));
   [self render];
 }
@@ -373,6 +374,7 @@ NSTextField* Label(NSView* parent,
   } else if (!rd::HasScreenPermission() || !rd::HasInputPermission()) {
     _host.SetIdleStatus(Id::kMacPermissionsNeeded);
   } else if (auto attempt = _host.Start()) {
+    _viewer.ResetForHosting();
     [self launch:*attempt];
     return;
   }

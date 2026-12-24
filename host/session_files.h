@@ -5,24 +5,39 @@
 #include "remote_desktop/shared/upload.h"
 #include "remote_desktop/shared/conversation.h"
 
+namespace remoting::protocol {
+class InputEventTracker;
+class InputFilter;
+}  // namespace remoting::protocol
+
 namespace remote_desktop {
 
 class HostInputPause {
  public:
   explicit HostInputPause(base::RepeatingCallback<void(bool)> apply);
   ~HostInputPause();
+  static void Gate(remoting::protocol::InputEventTracker& tracker,
+                   remoting::protocol::InputFilter& filter, bool paused);
+  static void Install(const void* owner, base::RepeatingCallback<void(bool)> apply);
+  static void Uninstall(const void* owner);
+  static std::shared_ptr<HostInputPause> Current();
+  void Manual(bool paused);
+  void Notify(base::RepeatingCallback<void(bool)> notify);
   void File(bool paused) {
     file_ = paused;
-    apply_.Run(file_ || editing_);
+    Apply();
   }
   void Editing(bool paused) {
     editing_ = paused;
-    apply_.Run(file_ || editing_);
+    Apply();
   }
 
  private:
   base::RepeatingCallback<void(bool)> apply_;
-  bool file_ = false, editing_ = false;
+  void Apply();
+  base::RepeatingCallback<void(bool)> notify_;
+  bool file_ = false, editing_ = false, manual_ = false, applied_ = false;
+  base::WeakPtrFactory<HostInputPause> weak_{this};
 };
 
 class HostChat {
@@ -33,7 +48,7 @@ class HostChat {
 
  private:
   std::shared_ptr<HostInputPause> inputs_;
-  ChatChannel channel_;
+  ChatChannel channel_{true};
   base::WeakPtrFactory<HostChat> weak_{this};
 };
 

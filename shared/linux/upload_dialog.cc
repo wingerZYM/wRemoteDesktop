@@ -107,21 +107,35 @@ class Dialog final : public UploadDialog {
   }
 
   void Progress(uint64_t bytes, uint64_t size) override {
-    const double fraction = size ? static_cast<double>(bytes) / size : 1;
+    const int percent = Percent(bytes, size);
     std::string text =
         std::string(sender_ ? l10n::Tr(Id::kSendProgress)
                             : l10n::Tr(Id::kReceiveProgress)) +
-        std::to_string(static_cast<int>(100 * fraction)) + "%    " +
+        std::to_string(percent) + "%    " +
         l10n::Message{l10n::ByteCountUnit(size),
                       std::to_string(bytes) + " / " + std::to_string(size)}
             .Render();
     gtk_label_set_text(GTK_LABEL(label_.get()), text.c_str());
-    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar_.get()), fraction);
+    const double fraction = size ? static_cast<double>(bytes) / size : 0;
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar_.get()),
+                                  std::min(0.99, fraction));
     gtk_widget_show(bar_);
   }
 
+  void Saving() override {
+    gtk_widget_hide(bar_);
+    gtk_label_set_text(GTK_LABEL(label_.get()),
+                       l10n::Tr(sender_ ? Id::kWaitingForSave : Id::kSavingFile));
+    gtk_dialog_set_response_sensitive(GTK_DIALOG(window_.get()),
+                                      GTK_RESPONSE_CANCEL, FALSE);
+  }
+
   void Result(std::string_view status) override {
-    const char* text = l10n::Tr(Id::kFileFailed);
+    Outcome(status, Failure::kNone, {});
+  }
+  void Outcome(std::string_view status, Failure failure,
+               const base::FilePath& saved_path) override {
+    const char* text = l10n::Tr(LocalUploadProblem(failure, status, Id::kFileFailed));
     if (status == "UPLOAD_SAVED") {
       text = l10n::Tr(Id::kFileReceived);
     } else if (status == "UPLOAD_SENT") {

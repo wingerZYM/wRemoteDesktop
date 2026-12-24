@@ -41,6 +41,8 @@ action("prepare_host") {
 
 source_set("session_files") {
   sources = [
+    "manual_control.cc",
+    "manual_control.h",
     "session_files.cc",
     "session_files.h",
     "win/wasapi_audio.cc",

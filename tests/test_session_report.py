@@ -365,6 +365,15 @@ class SessionReportTest(unittest.TestCase):
                              ("udp_blocked", False), ("first_frame", False),
                              ("moving_paints", 1), ("median_motion_fps", 0)):
             self.assertFalse(complete(**{field: value}))
+        start.update(prefer_codec="vp9", expect_software=True)
+        passed.update(codec="VP9", backend="libvpx", vp9_decoded=True)
+        self.assertTrue(complete())
+        self.assertFalse(complete(vp9_decoded=False))
+        self.assertFalse(complete(backend="libaom"))
+        self.assertFalse(complete(codec="AV1"))
+        start.pop("prefer_codec")
+        self.assertTrue(complete())
+        self.assertFalse(complete(vp9_decoded=False))
         del start["tls_port"]
         self.assertFalse(complete())
 

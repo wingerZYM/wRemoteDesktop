@@ -15,6 +15,8 @@
 namespace remote_desktop {
 inline constexpr char kUploadCapability[] = "wrd-file-upload-v1";
 inline constexpr char kHostSendCapability[] = "wrd-host-send-v1";
+// At most 256 KiB of unacknowledged file payload on the ordered channel.
+inline constexpr uint32_t kUploadWindowChunks = 8;
 using UploadPipe = remoting::protocol::MessagePipe;
 
 class Upload final : public UploadPipe::EventHandler {
@@ -30,8 +32,8 @@ class Upload final : public UploadPipe::EventHandler {
 
  private:
   enum class State {
-    kIdle, kOpen, kOffer, kSelecting, kPreparing, kApproval, kCredit,
-    kRead, kData, kWrite, kCommit, kReceipt
+    kIdle, kOpen, kOffer, kSelecting, kPreparing, kApproval, kSending,
+    kData, kCommit, kReceipt
   };
   void OnMessagePipeOpen() override;
   void OnMessagePipeClosed() override;
@@ -46,8 +48,10 @@ class Upload final : public UploadPipe::EventHandler {
   void Wrote(size_t count, bool ok);
   void Committed(bool ok);
   void Credit();
-  void Fail(bool canceled = false);
-  void Finish(const char* status);
+  void Fail(bool canceled = false,
+            UploadDialog::Failure failure = UploadDialog::Failure::kNone);
+  void Finish(std::string_view status,
+              UploadDialog::Failure failure = UploadDialog::Failure::kNone);
 
   const bool sender_;
   base::RepeatingCallback<void(bool)> pause_input_;
@@ -57,10 +61,15 @@ class Upload final : public UploadPipe::EventHandler {
   std::unique_ptr<UploadDialog> dialog_;
   std::unique_ptr<UploadPipe> pipe_;
   base::SequenceBound<UploadFile> disk_;
+  base::FilePath destination_;
   State state_ = State::kIdle;
   bool input_paused_ = false;
   std::string name_;
-  uint64_t size_ = 0, offset_ = 0;
+  // Both roles advance offset_ only after the destination wrote the data.
+  // submitted_ counts bytes already sent or queued on the file sequence.
+  uint64_t size_ = 0, offset_ = 0, submitted_ = 0;
+  uint32_t window_ = 1, pending_ = 0;
+  bool reading_ = false;
   base::WeakPtrFactory<Upload> weak_{this};
 };
 }  // namespace remote_desktop

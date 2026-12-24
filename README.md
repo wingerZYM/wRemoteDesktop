@@ -9,7 +9,7 @@ English · [简体中文](README_CN.md)
 1. Extract the client package for each computer. Open `wRemoteDesktop.exe` on Windows or `wRemoteDesktop.app` on macOS. On Linux, run `./wRemoteDesktop` in a logged-in graphical session.
 2. On the computer being shared, choose **Get help → Get code**. Send the **12-digit assistance code** to the person helping. The default public service accepts guests without an account or credential file. Self-hosted services may require an operator-issued credential. [Guest access and managed Hosts (Chinese)](docs/signaling-public-plan.md#免登录访客)
 3. Enter the code under **Help someone**, then choose **Connect**. On the computer being shared, review the request and choose **Allow sharing**. A code can be claimed once and expires after five minutes if unused.
-4. Either person can open **Chat** in a separate window to exchange messages and files. The person at the Host can choose **Stop sharing** at any time. The Viewer can cancel a pending request, disconnect from an active session, and enter a new code in the same window.
+4. Either person can open **Chat** in a separate window to exchange messages and files. Each file requires approval. Its card shows confirmed progress, recent speed and the final save result. Choose **Show in folder** to locate a saved file. If no save receipt arrives, check with the recipient before resending. The person at the Host can choose **Stop sharing** at any time. The Viewer can cancel a pending request, disconnect from an active session, and enter a new code in the same window.
 
 | Host platform | First-time setup |
 | --- | --- |
@@ -21,9 +21,11 @@ Sound sharing starts off. Once a compatible Viewer connects, the Host user can s
 
 wRemoteDesktop uses a fixed video bitrate ceiling by default. WebRTC adjusts the actual sending rate to network conditions. Experimental dynamic limits, device adaptation, and the quality menu are off by default.
 
-Open **Menu → Settings / 设置…** on Windows and Linux, or press **⌘,** on macOS. Choose a language, incoming message behavior, audio playback, preferred video codec, receive limit, text clipboard direction and file transfer access. Language follows the system by default and updates on save. Other preferences apply to the next code or connection.
+Open **Menu → Settings / 设置…** on Windows and Linux, or press **⌘,** on macOS. Choose a language, incoming message behavior, audio playback, preferred video codec, receive limit, text clipboard direction and file transfer access. Language follows the system by default and updates on save. Other preferences apply to the next code or connection. To try software VP9 when helping someone, choose **Video & network → Preferred video codec → Prefer VP9**. If either side lacks support, the session can use another compatible codec.
 
-The person sharing can choose a 15, 30 or 60 minute reminder for each request. The default is 30 minutes. At each reminder, remote input pauses. The screen may still be visible. Sharing ends after five minutes without local confirmation. You can always stop sharing earlier.
+On Windows, macOS and Linux X11, the person sharing can open **Details** on the sharing bar to pause or resume remote input. The screen stays visible. Chat, audio, clipboard and file transfer permissions stay the same.
+
+Under **Settings → General → Sharing reminder**, choose 15, 30 (default) or 60 minutes, or **No time limit**. You can override this for a single request. Timed reminders pause remote input while the screen may remain visible. Sharing ends if you do not confirm within five minutes. **No time limit** skips these reminders and their timeout. You still approve each new connection locally and can stop sharing at any time.
 
 The menu provides **About**, offline **Open-source licenses and notices**, live **Connection information**, and **Export diagnostics** with a preview. Diagnostics stay local until you choose to share the saved ZIP. [Menu and diagnostics guide (Chinese)](docs/support-menu.md)
 
@@ -35,7 +37,7 @@ You can also pass `--signaling-config=path` or place a client `signaling.conf` b
 
 ## Build from source
 
-Place this repository at `src/remote_desktop` in a matching Chromium checkout, alongside `src/remoting`. The `master` release branch tracks desktop Chromium Stable and currently builds against **159.0.8154.100**. Run the following command from the Chromium `src` directory after setting up its build dependencies.
+Place this repository at `src/remote_desktop` in a matching Chromium checkout, alongside `src/remoting`. The `master` release branch tracks desktop Chromium Stable and currently builds against **159.0.8154.112**. Run the following command from the Chromium `src` directory after setting up its build dependencies.
 
 ```sh
 python3 remote_desktop/tools/build.py --platform linux-x64

@@ -48,6 +48,25 @@ TEST(HostLauncherTest, SessionVideoSwitches) {
   }
 }
 
+TEST(HostLauncherTest, LostReceiptSurvivesExitUntilNewSession) {
+  HostLauncher host(HostLauncher::Platform::kWindows);
+  const auto first = host.Start().value();
+  host.OnLine(first, "CONNECTED");
+  host.OnLine(first, "UPLOAD_WAITING_RECEIPT");
+  host.OnLine(first, "UPLOAD_UNCONFIRMED");
+  host.OnLine(first, "UPLOAD_SENT");
+  EXPECT_FALSE(host.Finished(first, true));
+  EXPECT_EQ(host.status(), Id::kSaveUnconfirmed);
+  const auto next = host.Start().value();
+  EXPECT_EQ(host.status(), Id::kGettingCode);
+  host.OnLine(first, "UPLOAD_UNCONFIRMED");
+  host.OnLine(next, "CONNECTED");
+  host.OnLine(next, "UPLOAD_WAITING_RECEIPT");
+  host.OnLine(next, "UPLOAD_SENT");
+  EXPECT_TRUE(host.Finished(next, true));
+  EXPECT_NE(host.status(), Id::kSaveUnconfirmed);
+}
+
 TEST(HostLauncherTest, StopAndRenew) {
   HostLauncher host(HostLauncher::Platform::kLinux);
   ASSERT_TRUE(host.button_enabled() && host.button_label() == Id::kNewCode);

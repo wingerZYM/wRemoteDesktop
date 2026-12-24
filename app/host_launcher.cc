@@ -68,6 +68,7 @@ std::optional<HostLauncher::Attempt> HostLauncher::Start() {
   }
   audio_ready_ = audio_on_ = audio_pending_ = false;
   diagnostics::Begin(true);
+  receipt_ = {};
   state_ = State::kRunning;
   failure_ = Id::kEmpty;
   status_ = Id::kGettingCode;
@@ -90,6 +91,8 @@ void HostLauncher::LaunchFailed(Attempt attempt, Id reason) {
 }
 
 bool HostLauncher::OnLine(Attempt attempt, std::string_view line) {
+  if (state_ != State::kIdle && attempt == attempt_)
+    receipt_.Observe(line);
   if (state_ != State::kRunning || attempt != attempt_) {
     return false;
   }
@@ -180,7 +183,9 @@ bool HostLauncher::Finished(Attempt attempt, bool success) {
   const bool renew = stopping()
                          ? expired || after_stop_ == AfterStop::kRenew
                          : requested_ && success && failure_ == Id::kEmpty;
-  if (expired) {
+  if (receipt_.unconfirmed()) {
+    status_ = Id::kSaveUnconfirmed;
+  } else if (expired) {
     status_ = Id::kHostCodeExpired;
   } else if (stopping() && after_stop_ == AfterStop::kEnd) {
     status_ = Id::kHostEnded;
@@ -194,7 +199,7 @@ bool HostLauncher::Finished(Attempt attempt, bool success) {
   requested_ = connected_ = false;
   code_.clear();
   DisableChat();
-  return platform_ == Platform::kWindows && renew;
+  return platform_ == Platform::kWindows && renew && !receipt_.unconfirmed();
 }
 
 std::string HostLauncher::ChatLabel() const {
