@@ -4,7 +4,11 @@ assert(is_linux)
 
 action("prepare_continue_prompt") {
   script = "../prepare_continue.py"
-  inputs = [ "//remoting/host/continue_window_linux.cc" ]
+  inputs = [
+    "//remoting/host/continue_window_linux.cc",
+    "//remoting/host/continue_window.h",
+    "//remoting/host/continue_window.cc",
+  ]
   outputs = [ "$target_gen_dir/continue_prompt.cc" ]
   args = rebase_path(inputs + outputs, root_build_dir)
 }
@@ -31,6 +35,21 @@ action("prepare_lifetime") {
     "$target_gen_dir/support_peer.cc",
   ]
   args = [ "--linux" ] + rebase_path(inputs + outputs, root_build_dir)
+}
+
+action("prepare_x11_input") {
+  script = "prepare_x11_input.py"
+  inputs = [
+    "//remoting/host/legacy_interaction_strategy.cc",
+    "//remoting/host/linux/input_injector_x11.h",
+    "//remoting/host/linux/input_injector_x11.cc",
+  ]
+  outputs = [
+    "$target_gen_dir/host_x11_strategy.cc",
+    "$target_gen_dir/session_input_x11.h",
+    "$target_gen_dir/session_input_x11.cc",
+  ]
+  args = rebase_path(inputs + outputs, root_build_dir)
 }
 
 source_set("wayland_input_queue") {
@@ -75,6 +94,10 @@ source_set("host_core") {
     "//remoting/host/it2me/it2me_native_messaging_host.h",
     "//remoting/host/it2me/reconnect_params.cc",
     "//remoting/host/it2me/reconnect_params.h",
+    "../text_clipboard.cc",
+    "../text_clipboard.h",
+    "x11_input.cc",
+    "x11_input.h",
     "wayland_clipboard.cc",
     "wayland_clipboard.h",
     "wayland_portal.cc",
@@ -87,6 +110,8 @@ source_set("host_core") {
     "host_platform.h",
   ]
   sources += get_target_outputs(":prepare_lifetime")
+  sources += get_target_outputs(":prepare_x11_input")
+  defines = [ "REMOTING_USE_X11" ]
   # The Viewer generator adds its send-drain hook to this Host copy.
   sources -= [ "$target_gen_dir/host_ftl_signal_strategy.cc" ]
   sources += get_target_outputs(":prepare_continue_prompt")
@@ -102,6 +127,11 @@ source_set("host_core") {
     "//remote_desktop/shared:session_audio_manager",
     ":wayland_input_queue",
     ":prepare_lifetime",
+    ":prepare_x11_input",
+    "//remote_desktop/app/settings",
+    "//remote_desktop/viewer:text_clipboard",
+    "//remoting/host:clipboard",
+    "//remoting/host/linux:platform_impls",
     ":prepare_continue_prompt",
     ":prepare_sharing_indicator",
     "//base",
@@ -144,7 +174,7 @@ source_set("host_core") {
     "//ui/gfx/x",
   ]
   if (wrd_linux_hardware_encoding) {
-    defines = [ "WRD_LINUX_HARDWARE_ENCODING" ]
+    defines += [ "WRD_LINUX_HARDWARE_ENCODING" ]
     deps += [ "//remote_desktop/host/codec:encoders" ]
   }
 }

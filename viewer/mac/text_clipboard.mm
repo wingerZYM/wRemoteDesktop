@@ -3,6 +3,7 @@
 #include <utility>
 #include "base/strings/sys_string_conversions.h"
 #include "base/timer/timer.h"
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/viewer/text_clipboard.h"
 
 namespace remote_desktop {
@@ -11,6 +12,8 @@ namespace {
 class MacClipboard final : public TextClipboard {
  public:
   explicit MacClipboard(OnCopy copy) : copy_(std::move(copy)) {
+    if (!prefs::Session().send_text())
+      return;
     change_ = NSPasteboard.generalPasteboard.changeCount;
     timer_.Start(FROM_HERE, base::Milliseconds(250), this, &MacClipboard::Poll);
   }
@@ -36,7 +39,7 @@ class MacClipboard final : public TextClipboard {
   }
 
   OnCopy copy_;
-  NSInteger change_;
+  NSInteger change_ = 0;
   base::RepeatingTimer timer_;
 };
 

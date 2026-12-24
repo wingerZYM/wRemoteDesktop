@@ -1,5 +1,7 @@
 #include "remote_desktop/app/l10n/language.h"
 
+#include "remote_desktop/app/settings/preferences.h"
+
 #include <array>
 #include <atomic>
 #include <iterator>
@@ -137,38 +139,14 @@ Language SystemLanguage() {
   return Language::kEnglish;
 }
 
-base::FilePath SettingsFile() {
-  base::FilePath dir;
-#if BUILDFLAG(IS_WIN)
-  if (!base::PathService::Get(base::DIR_LOCAL_APP_DATA, &dir)) {
-    return {};
-  }
-#elif BUILDFLAG(IS_MAC)
-  if (!base::PathService::Get(base::DIR_APP_DATA, &dir)) {
-    return {};
-  }
-#else
-  dir = base::FilePath(g_get_user_config_dir());
-#endif
-  return dir.AppendASCII("wRD").AppendASCII("language");
-}
-
 struct Settings {
   Settings() { Load(); }
   void Load() {
-    std::string value;
-    if (!file.empty() && !base::ReadFileToStringWithMaxSize(file, &value, 16)) {
-      value.clear();
-    }
-    base::TrimWhitespaceASCII(value, base::TRIM_ALL, &value);
-    preference = value == "zh-CN"   ? Language::kChinese
-                 : value == "en-US" ? Language::kEnglish
-                                    : Language::kSystem;
+    preference = static_cast<Language>(prefs::Read().values[prefs::kLanguage]);
     effective =
         preference == Language::kSystem ? SystemLanguage() : preference.load();
     next = base::TimeTicks::Now() + base::Seconds(1);
   }
-  const base::FilePath file = SettingsFile();
   base::Lock lock;
   std::atomic<Language> preference{Language::kSystem};
   std::atomic<Language> effective{Language::kEnglish};
@@ -204,18 +182,12 @@ void ReloadLanguageForPrompt() {
 bool SetLanguage(Language choice) {
   auto& s = Get();
   base::AutoLock guard(s.lock);
-  base::FilePath tmp;
-  if (s.file.empty() || !base::CreateDirectory(s.file.DirName()) ||
-      !base::CreateTemporaryFileInDir(s.file.DirName(), &tmp)) {
+  auto before = prefs::Read();
+  auto after = before.values;
+  after[prefs::kLanguage] = static_cast<int>(choice);
+  if (before.result != prefs::Result::kOk ||
+      prefs::Save(before.values, after) != prefs::Result::kOk)
     return false;
-  }
-  const char* tag = choice == Language::kChinese   ? "zh-CN"
-                    : choice == Language::kEnglish ? "en-US"
-                                                   : "system";
-  if (!base::WriteFile(tmp, tag) || !base::ReplaceFile(tmp, s.file, nullptr)) {
-    base::DeleteFile(tmp);
-    return false;
-  }
   s.Load();
   return true;
 }

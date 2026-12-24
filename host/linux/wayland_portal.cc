@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/linux/wayland_portal.h"
 
 #include <gio/gunixfdlist.h>
@@ -209,6 +210,10 @@ void WaylandPortal::Response(guint code, GVariant* values) {
       Request(Step::kSources);
       return;
     case Step::kSources: {
+      if (!prefs::Session().send_text() && !prefs::Session().receive_text()) {
+        Request(Step::kStart);
+        return;
+      }
       // This optional capability must be requested before the system picker.
       using Weak = base::WeakPtr<WaylandPortal>;
       g_dbus_connection_call(

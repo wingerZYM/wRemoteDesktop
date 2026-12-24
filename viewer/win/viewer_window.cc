@@ -35,6 +35,7 @@
 #include "ui/events/keycodes/dom/keycode_converter.h"
 
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/settings/editor.h"
 
 namespace loc = remote_desktop::l10n;
 namespace support = remote_desktop::support;
@@ -57,6 +58,17 @@ class Window final : public remote_desktop::ViewerWindow {
 
   bool Open(remoting::RemotingClient* client) override {
     client_ = client;
+    remote_desktop::prefs::SetActions([this] {
+      auto actions = remote_desktop::prefs::Screens(client_.get());
+      if (client_ && client_->QualityAvailable()) {
+        using loc::Tr;
+        actions.push_back({{Id::kVideoQuality,
+          {Tr(Id::kQualityAuto), Tr(Id::kQualitySmooth), Tr(Id::kQualityDetail), Tr(Id::kQualityNative)},
+          static_cast<int>(quality_menu_.selected())},
+          [this](int index) { quality_menu_.Choose(index); }});
+      }
+      return actions;
+    });
     auto* cmd = base::CommandLine::ForCurrentProcess();
     if (cmd->GetSwitchValueASCII("viewer-renderer") == "gdi")
       mode_ = kHalftone;
@@ -179,12 +191,14 @@ class Window final : public remote_desktop::ViewerWindow {
     }
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      if (support::DispatchWinSettingsMessage(&message)) continue;
       TranslateMessage(&message);
       DispatchMessageW(&message);
     }
   }
   void Detach() override {
     ReleaseInput();
+    remote_desktop::prefs::SetActions({});
     client_ = nullptr;
   }
   void OnDisplayChanged() override {
@@ -549,13 +563,17 @@ class Window final : public remote_desktop::ViewerWindow {
           msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
       return 0;
     }
-    if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-        msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) {
+    const bool wheel = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+    if (wheel || msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN ||
+        msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) {
       RECT r = VideoRect(hwnd);
       if (r.right <= r.left || r.bottom <= r.top)
         return 0;
       POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      if (!PtInRect(&r, p) && GetCapture() != hwnd)
+      // Wheel coordinates are signed screen pixels, even during a drag.
+      if (wheel && !ScreenToClient(hwnd, &p))
+        return 0;
+      if (!PtInRect(&r, p) && (wheel || GetCapture() != hwnd))
         return 0;
       MouseEvent event;
       // The selected screen ID and the rendered WebRTC stream share one layout
@@ -567,7 +585,20 @@ class Window final : public remote_desktop::ViewerWindow {
       pos->set_screen_id(*screen);
       pos->set_x(remote_desktop::FractionalPosition(p.x, r.left, r.right - r.left));
       pos->set_y(remote_desktop::FractionalPosition(p.y, r.top, r.bottom - r.top));
-      if (msg != WM_MOUSEMOVE) {
+      if (wheel) {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (!delta)
+          return 0;
+        // Preserve sub-detent movement for both pixel and tick consumers.
+        const float ticks = static_cast<float>(delta) / WHEEL_DELTA;
+        if (msg == WM_MOUSEHWHEEL) {
+          event.set_wheel_delta_x(delta);
+          event.set_wheel_ticks_x(ticks);
+        } else {
+          event.set_wheel_delta_y(delta);
+          event.set_wheel_ticks_y(ticks);
+        }
+      } else if (msg != WM_MOUSEMOVE) {
         bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN;
         auto button = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP
                           ? MouseEvent::BUTTON_LEFT

@@ -14,6 +14,7 @@ if (is_win || is_linux || is_mac) {
       "decoder_formats.h",
     ]
     public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+    deps = [ "//remote_desktop/app/settings" ]
   }
 
   source_set("display_selection") {
@@ -113,7 +114,7 @@ if (is_win || is_linux || is_mac) {
   source_set("text_clipboard") {
     sources = [ "text_clipboard.h" ]
     public_deps = [ "//remote_desktop/shared:clipboard_text" ]
-    deps = [ "//base" ]
+    deps = [ "//base", "//remote_desktop/app/settings" ]
     if (is_win) {
       sources += [ "win/text_clipboard.cc" ]
       deps += [
@@ -168,7 +169,12 @@ if (is_win || is_linux || is_mac) {
       "//remote_desktop/shared:video_viewport",
       "//remote_desktop/shared:upload",
       "//remoting/base",
+      "//remoting/base:authorization",
+      "//remoting/base:logging",
       "//remoting/proto",
+      "//remoting/proto/ftl/v1:ftl_messages",
+      "//remoting/proto/remoting/v1:host_info_proto",
+      "//remoting/proto/remoting/v1:remote_support_host_messages",
       "//remoting/protocol",
       "//remoting/signaling",
       "//services/network:network_service",

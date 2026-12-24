@@ -15,12 +15,36 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 
+class ClipboardProbe:
+    """Provide text lazily so unexpected X11 reads are observable locally."""
+
+    def __init__(self):
+        self.reads = 0
+        self.owner = Gtk.Invisible()
+        self.owner.realize()
+        self.owner.connect("selection-get", self._provide)
+        for name in ("UTF8_STRING", "STRING", "TEXT", "text/plain;charset=utf-8"):
+            Gtk.selection_add_target(self.owner, Gdk.SELECTION_CLIPBOARD,
+                                     Gdk.Atom.intern(name, False), 0)
+
+    def copy(self, text):
+        self.text = text
+        self.reads = 0
+        if not Gtk.selection_owner_set(self.owner, Gdk.SELECTION_CLIPBOARD, Gdk.CURRENT_TIME):
+            raise RuntimeError("Cannot acquire the test clipboard")
+
+    def _provide(self, widget, data, info, timestamp):
+        self.reads += 1
+        data.set_text(self.text, -1)
+
+
 def main():
     Gtk.init([])
     if Gdk.Display.get_default().get_name() != os.environ["DISPLAY"]:
         raise RuntimeError("Test application is outside the private Xvfb display")
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     clipboard.set_text("Viewer before connection", -1)
+    probe = ClipboardProbe()
     invite = sys.stdin.buffer.readline(515)
     if len(invite.strip()) != 12 or not invite.strip().isdigit():
         return 2
@@ -50,6 +74,11 @@ def main():
         op = request["op"]
         if op == "copy":
             clipboard.set_text(request["text"], -1)
+        elif op == "probe":
+            probe.copy(request["text"])
+        elif op == "reads":
+            print("ACK reads", probe.reads, flush=True)
+            return True
         elif op == "image":
             pixel = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 1, 1)
             pixel.fill(0x101010ff)

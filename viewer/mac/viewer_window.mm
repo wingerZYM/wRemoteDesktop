@@ -31,6 +31,7 @@ using remote_desktop::VideoRect;
 using remoting::protocol::MouseEvent;
 
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/settings/editor.h"
 #import "remote_desktop/app/l10n/mac_language.h"
 
 namespace loc = remote_desktop::l10n;
@@ -87,6 +88,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
                              peer->SendFile();
                            },
                            base::Unretained(client))];
+  _panel.viewerWindow = self.window;
   _client->SetFileDialogs(
       base::BindRepeating(&remote_desktop::MakeMacUploadDialog));
 }
@@ -483,6 +485,7 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
   [self resetDisplay];
   _client = nullptr;
   _quit.Reset();
+  _panel.viewerWindow = nil;
   [_panel close];
   _panel = nil;
 }
@@ -526,6 +529,7 @@ class Window final : public ViewerWindow {
   bool Open(remoting::RemotingClient* client) override {
     if (first_frame_)
       return true;
+    prefs::SetActions([client] { return prefs::Screens(client); });
     NSApplication* app = NSApplication.sharedApplication;
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     [app finishLaunching];
@@ -541,8 +545,8 @@ class Window final : public ViewerWindow {
     canvas_ = [[WRDCanvas alloc] initWithFrame:NSMakeRect(0, 0, 960, 570 - kToolbarHeight)];
     canvas_.wantsLayer = YES;
     canvas_.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [canvas_ attach:client quit:quit_];
     [window_.contentView addSubview:canvas_];
+    [canvas_ attach:client quit:quit_];
     NSView* bar = [[NSView alloc] initWithFrame:NSMakeRect(0, 570 - kToolbarHeight, 960, kToolbarHeight)];
     bar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [window_.contentView addSubview:bar];
@@ -571,6 +575,7 @@ class Window final : public ViewerWindow {
     }
   }
   void Detach() override {
+    prefs::SetActions({});
     if (canvas_)
       NSApp.delegate = nil;
     [canvas_ detach];

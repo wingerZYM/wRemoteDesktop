@@ -63,43 +63,6 @@ namespace loc = remote_desktop::l10n;
 }
 @end
 
-@interface WRDLanguageMenu : NSMenu <NSMenuDelegate>
-@end
-
-@implementation WRDLanguageMenu
-- (instancetype)initWithTitle:(NSString*)title {
-  self = [super initWithTitle:title];
-  if (self) {
-    self.delegate = self;
-    for (NSString* label in
-         @[ @(loc::Tr(loc::Id::kSystem)), @"简体中文", @"English" ]) {
-      NSMenuItem* item = [self addItemWithTitle:label
-                                         action:@selector(selectLanguage:)
-                                  keyEquivalent:@""];
-      item.target = self;
-      item.tag = self.numberOfItems - 1;
-    }
-    [self menuNeedsUpdate:self];
-  }
-  return self;
-}
-- (void)menuNeedsUpdate:(NSMenu*)menu {
-  loc::RefreshLanguage();
-  [menu itemAtIndex:0].title = @(loc::Tr(loc::Id::kSystem));
-  for (NSMenuItem* item in menu.itemArray) {
-    item.state = item.tag == static_cast<NSInteger>(loc::Preference())
-                     ? NSControlStateValueOn
-                     : NSControlStateValueOff;
-  }
-}
-- (void)selectLanguage:(NSMenuItem*)sender {
-  if (loc::SetLanguage(static_cast<loc::Language>(sender.tag)))
-    [NSNotificationCenter.defaultCenter postNotificationName:WRDLanguageChanged
-                                                      object:nil];
-  [self menuNeedsUpdate:self];
-}
-@end
-
 // AppKit can insert system items and move commands while a menu is open.
 // Keep references to the commands we own so a language change only edits
 // titles.
@@ -130,6 +93,7 @@ namespace loc = remote_desktop::l10n;
   [_commands addObject:item];
   return item;
 }
+- (void)showSettings:(id)sender { remote_desktop::support::ShowMacSettings(); }
 - (void)refreshTitles {
   for (NSMenuItem* item in _commands) {
     item.title = @(loc::Tr(static_cast<loc::Id>(item.tag)));
@@ -154,11 +118,9 @@ void InstallMacAppMenu(bool include_edit_menu) {
                                     action:nullptr
                              keyEquivalent:@""];
   app.submenu = [[NSMenu alloc] init];
-  NSMenuItem* language = [menu addCommand:Id::kLanguage
-                                   toMenu:app.submenu
-                                   action:nullptr
-                                      key:@""];
-  language.submenu = [[WRDLanguageMenu alloc] initWithTitle:language.title];
+  NSMenuItem* setting = [menu addCommand:Id::kPreferences toMenu:app.submenu
+                                    action:@selector(showSettings:) key:@","];
+  setting.target = menu;
   [app.submenu addItem:NSMenuItem.separatorItem];
   [menu addCommand:Id::kQuit
             toMenu:app.submenu

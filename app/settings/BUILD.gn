@@ -1,0 +1,10 @@
+source_set("settings") {
+  sources = [
+    "preferences.cc",
+    "preferences.h",
+  ]
+  deps = [ "//base" ]
+  if (is_linux) {
+    configs += [ "//remote_desktop:gtk3" ]
+  }
+}

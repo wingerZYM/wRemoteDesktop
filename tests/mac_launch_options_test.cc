@@ -1,14 +1,14 @@
 // Exercise the exact routing code on Linux builders as well as on macOS.
 #include <cstdio>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include "base/at_exit.h"
-#include "base/check.h"
+#include "base/auto_reset.h"
 #include "base/command_line.h"
 #include "remote_desktop/app/mac/launch_options.h"
 
-int main(int argc, char** argv) {
+TEST(MacLaunchOptionsTest, ValidateRolesAndArguments) {
   base::AtExitManager exit;
-  base::CommandLine::Init(argc, argv);
   using remote_desktop::MacRole;
   using remote_desktop::MacSessionArguments;
   using remote_desktop::ParseMacLaunch;
@@ -16,38 +16,42 @@ int main(int argc, char** argv) {
     flags.insert(flags.begin(), "wRemoteDesktop");
     return ParseMacLaunch(base::CommandLine(flags), MacRole::kHome);
   };
-  CHECK(parse({})->role == MacRole::kHome && !parse({})->session);
-  CHECK(parse({"--role=host"})->role == MacRole::kHost);
-  CHECK(parse({"--role=viewer"})->role == MacRole::kViewer);
-  CHECK(!parse({"--role=host"})->session && !parse({"--role=viewer"})->session);
-  CHECK(parse({"--check-permissions"})->check_permissions);
-  CHECK(!parse({"--role=bogus"}));
-  CHECK(!parse({"--role=host", "--first-frame"}));
-  CHECK(!parse({"--desktop-session", "--check-permissions"}));
-  CHECK(!parse({"--role=viewer", "--check-permissions"}));
-  CHECK(!parse({"--desktop-session", "--viewer-session"}));
-  CHECK(!parse({"--viewer-session", "--role=host"}));
-  CHECK(parse({"--desktop-session"})->role == MacRole::kHost);
-  CHECK(parse({"--viewer-session"})->role == MacRole::kViewer);
+  ASSERT_TRUE(parse({})->role == MacRole::kHome && !parse({})->session);
+  ASSERT_TRUE(parse({"--role=host"})->role == MacRole::kHost);
+  ASSERT_TRUE(parse({"--role=viewer"})->role == MacRole::kViewer);
+  ASSERT_TRUE(!parse({"--role=host"})->session &&
+              !parse({"--role=viewer"})->session);
+  ASSERT_TRUE(parse({"--check-permissions"})->check_permissions);
+  ASSERT_TRUE(!parse({"--role=bogus"}));
+  ASSERT_TRUE(!parse({"--role=host", "--first-frame"}));
+  ASSERT_TRUE(!parse({"--desktop-session", "--check-permissions"}));
+  ASSERT_TRUE(!parse({"--role=viewer", "--check-permissions"}));
+  ASSERT_TRUE(!parse({"--desktop-session", "--viewer-session"}));
+  ASSERT_TRUE(!parse({"--viewer-session", "--role=host"}));
+  ASSERT_TRUE(parse({"--desktop-session"})->role == MacRole::kHost);
+  ASSERT_TRUE(parse({"--viewer-session"})->role == MacRole::kViewer);
   auto probe = parse({"--first-frame"});
-  CHECK(probe->role == MacRole::kViewer && probe->first_frame &&
-        !probe->session);
+  ASSERT_TRUE(probe->role == MacRole::kViewer && probe->first_frame &&
+              !probe->session);
   auto* args = base::CommandLine::ForCurrentProcess();
+  base::AutoReset<base::CommandLine> restore(args, *args);
   args->AppendSwitchASCII("signaling-config", "/tmp/profile A");
   args->AppendSwitchASCII("viewer-video-codec", "h264");
   args->AppendSwitchASCII("wrd-viewport-scale", "fit");
   args->AppendArg("123456789012");
   auto host = MacSessionArguments(true);
   auto viewer = MacSessionArguments(false);
-  CHECK(host == std::vector<std::string>({"--desktop-session", "--role=host",
-                                          "--signaling-config=/tmp/profile A",
-                                          "--wrd-viewport-scale=fit"}));
-  CHECK(viewer ==
-        std::vector<std::string>({"--desktop-session", "--role=viewer",
-                                  "--signaling-config=/tmp/profile A",
-                                  "--viewer-video-codec=h264"}));
-  CHECK(parse(host)->session && parse(host)->role == MacRole::kHost);
-  CHECK(parse(viewer)->session && parse(viewer)->role == MacRole::kViewer);
+  ASSERT_TRUE(host ==
+              std::vector<std::string>({"--desktop-session", "--role=host",
+                                        "--signaling-config=/tmp/profile A",
+                                        "--wrd-viewport-scale=fit"}));
+  ASSERT_TRUE(viewer ==
+              std::vector<std::string>({"--desktop-session", "--role=viewer",
+                                        "--signaling-config=/tmp/profile A",
+                                        "--viewer-video-codec=h264"}));
+  ASSERT_TRUE(parse(host)->session && parse(host)->role == MacRole::kHost);
+  ASSERT_TRUE(parse(viewer)->session &&
+              parse(viewer)->role == MacRole::kViewer);
   args->AppendSwitchASCII("wrd-adaptive-video", "observe");
   args->AppendSwitch("wrd-video-size-table");
   args->AppendSwitch("wrd-video-refine");
@@ -66,14 +70,17 @@ int main(int argc, char** argv) {
   host.push_back("--wrd-video-resolution");
   host.push_back("--wrd-video-quality");
   viewer.push_back("--wrd-video-receive-bps=5500000");
-  CHECK(MacSessionArguments(true) == host);
-  CHECK(MacSessionArguments(false) == viewer);
+  ASSERT_TRUE(MacSessionArguments(true) == host);
+  ASSERT_TRUE(MacSessionArguments(false) == viewer);
   args->AppendSwitchASCII("signaling-server", "local.test:443");
   for (bool is_host : {true, false}) {
-    CHECK(MacSessionArguments(is_host).at(2) ==
-          "--signaling-server=local.test:443");
+    ASSERT_TRUE(MacSessionArguments(is_host).at(2) ==
+                "--signaling-server=local.test:443");
   }
-  std::puts(
-      "PASS macOS role dispatch, legacy sessions, probes and filtered child "
-      "arguments");
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  return RUN_ALL_TESTS();
 }

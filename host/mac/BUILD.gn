@@ -17,7 +17,11 @@ bundle_data("sharing_icon") {
 
 action("prepare_continue_prompt") {
   script = "../prepare_continue.py"
-  inputs = [ "//remoting/host/continue_window_mac.mm" ]
+  inputs = [
+    "//remoting/host/continue_window_mac.mm",
+    "//remoting/host/continue_window.h",
+    "//remoting/host/continue_window.cc",
+  ]
   outputs = [ "$target_gen_dir/continue_prompt.mm" ]
   args = rebase_path(inputs + outputs, root_build_dir)
 }

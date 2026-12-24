@@ -6,9 +6,14 @@
 #include "remoting/codec/webrtc_video_encoder.h"
 
 namespace remote_desktop {
+class H264Refresh;
+
 // A backend can report an unsupported device at creation or on the first frame.
 std::unique_ptr<remoting::WebrtcVideoEncoder> CreateVeaEncoder(
-    webrtc::VideoCodecType codec, webrtc::DesktopSize size, int fps);
+    webrtc::VideoCodecType codec,
+    webrtc::DesktopSize size,
+    int fps,
+    std::shared_ptr<H264Refresh> refresh = nullptr);
 
 #if BUILDFLAG(IS_LINUX)
 // Call before starting any workers, in the Host session or codec test only.
@@ -31,5 +36,6 @@ using HardwareRetry =
     base::OnceCallback<std::unique_ptr<remoting::WebrtcVideoEncoder>()>;
 std::unique_ptr<remoting::WebrtcVideoEncoder> CreateDesktopH264Encoder(
     std::unique_ptr<remoting::WebrtcVideoEncoder> hardware = nullptr,
-    HardwareRetry retry = {});
+    HardwareRetry retry = {},
+    std::shared_ptr<H264Refresh> refresh = nullptr);
 }  // namespace remote_desktop

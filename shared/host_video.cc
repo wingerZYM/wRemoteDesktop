@@ -68,16 +68,20 @@ void HostVideo::Attach(Controls* controls) {
               command->HasSwitch("wrd-video-resolution"), QualityEnabled()};
   key_ = controls;
   current = this;
+  H264Observation::Enable(!write_ || options_.quality);
 }
 
 void HostVideo::Detach() {
   if (current == this) {
     current = nullptr;
+    H264Observation::Enable(false);
     stop_key_deadline_ms.store(0);
     measure_video_work.store(false);
+    diagnostics::ResetSourceTiming();
     adaptive_video_fps.store(0);
     allow_refinement.store(false);
     allow_h264_refinement.store(false);
+    limit_av1_extrapolation.store(false);
     ++refinement_epoch;
   }
   key_ = nullptr;
@@ -105,6 +109,7 @@ void HostVideo::Reset() {
   policy_.Reset(kMaxVideoBps);
   allow_refinement.store(false);
   allow_h264_refinement.store(false);
+  limit_av1_extrapolation.store(false);
   ++refinement_epoch;
   motion_ = video_motion_frames.load();
   video_work.quiet_tail.store(0);
@@ -116,6 +121,7 @@ void HostVideo::Reset() {
 void HostVideo::InterruptDevice() {
   device_.Interrupt();
   video_work.quiet_tail.store(0);
+  diagnostics::ResetSourceTiming();
   stop_key_deadline_ms.store(0);
   video_work.changed_captures.store(0);
 }
@@ -162,9 +168,17 @@ VideoRates HostVideo::Rates(bool relay,
                             std::optional<int> minimum,
                             std::optional<int> maximum) {
   if (!active()) {
-    return VideoSendRates(relay, protocol, kbps, minimum, maximum);
+    // Remote path information can tighten fixed limits even when local
+    // ICE sees only a peer-reflexive address. It cannot enable adaptation.
+    const bool stream = StreamRelay(down_.path);
+    const bool remote_relay = stream || down_.path == VideoPath::kUdp;
+    if (down_.limit && (!maximum || *maximum <= 0 || *maximum > down_.limit)) {
+      maximum = down_.limit;
+    }
+    return VideoSendRates(relay || remote_relay, stream ? "tcp" : protocol,
+                          kbps, minimum, maximum);
   }
-  hard_ = (kbps > 0 ? std::min(kbps, 100000) : kTurnMaxKbps) * 1000;
+  hard_ = TurnLimitBps(kbps);
   if (maximum && *maximum > 0) {
     hard_ = std::min(hard_, *maximum);
   }
@@ -217,6 +231,13 @@ bool HostVideo::Sample(const VideoReading& reading,
       time_, reading.rtt_ms, sample, encoder_moving_,
       reading.streams.size() == 1 ? reading.available_bps : std::nullopt,
       capture_moving_);
+  // Budget for real updates before spending the allocation on timer
+  // repeats. Never change encoder behavior in observation or fixed mode.
+  // Keep the guard through the whole recovery. Dropping it on the
+  // first rise past 2 Mbit/s can starve the next real input again.
+  limit_av1_extrapolation.store(
+      write_ && !fixed_rate_ && reading.streams.size() == 1 &&
+      (policy_.cap() <= 2000000 || policy_.below_recovery_limit()));
   bool drained = false;
   if (measure) {
     sampled_ = now;
@@ -404,6 +425,7 @@ bool HostVideo::ReceiveFeedback(std::string_view wire, bool modes) {
   }
   stream_ = feedback->stream;
   if (visible_stream_ != visible) {
+    diagnostics::ResetSourceTiming();
     stop_key_deadline_ms.store(0);
     allow_h264_refinement.store(false);
     ++refinement_epoch;
@@ -427,7 +449,9 @@ bool HostVideo::ReceiveFeedback(std::string_view wire, bool modes) {
 }
 
 void HostVideo::Failed(int safe) {
+  diagnostics::ResetSourceTiming();
   stop_key_deadline_ms.store(0);
+  limit_av1_extrapolation.store(false);
   policy_.Reset(safe);
   policy_.Bound(hard_);
   allow_refinement.store(false);

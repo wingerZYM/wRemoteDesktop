@@ -836,6 +836,8 @@ void InstallMacMenus(NSMenu* menu) {
       [menu addItem:group];
     }
     group.title = @(Tr(label));
+    // AppKit displays the submenu title in the menu bar.
+    group.submenu.title = group.title;
     if (tag == 2400) {
       add(group.submenu, Command::kConnection, Id::kConnectionInfo);
     } else {

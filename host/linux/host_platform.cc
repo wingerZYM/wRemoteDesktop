@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/linux/host_platform.h"
 
 #include <gtk/gtk.h>
@@ -51,6 +52,10 @@ class LinuxShareDialog final : public ConsentDialog {
     g_signal_connect(
         dialog_, "response",
         G_CALLBACK(+[](GtkDialog*, gint response, LinuxShareDialog* self) {
+          if (response == GTK_RESPONSE_ACCEPT) {
+            auto* field = g_object_get_data(G_OBJECT(self->dialog_), "wrd-reminder");
+            self->choice_ = gtk_combo_box_get_active(GTK_COMBO_BOX(field));
+          }
           if (response == GTK_RESPONSE_ACCEPT && IsWaylandHost()) {
             gtk_widget_hide(self->dialog_);
             self->portal_ = std::make_unique<WaylandPortal>();
@@ -87,6 +92,8 @@ class LinuxShareDialog final : public ConsentDialog {
   }
   void Finish(ConsentStatus status) {
     Dismiss();
+    if (status == ConsentStatus::kAccepted && !prefs::ApproveSharing(choice_))
+      status = ConsentStatus::kDialogFailed;
     Report(status);
     ReturnResult(std::move(callback_), status == ConsentStatus::kAccepted
                                            ? Result::OK
@@ -95,6 +102,7 @@ class LinuxShareDialog final : public ConsentDialog {
   std::unique_ptr<WaylandPortal> portal_;
   ReportConsent report_;
   ResultCallback callback_;
+  int choice_ = 1;
   GtkWidget* dialog_ = nullptr;
   base::OneShotTimer timer_;
 };

@@ -17,6 +17,17 @@ def insert_after(anchor, addition):
     replace_once(anchor, anchor + addition)
 
 
+# Keep WebRTC's default null event log. The Chromium recorder retains up to
+# 1,000 packet log sections per peer for rtcLogTransfer, which wRD never uses.
+# Our ICE and video diagnostics use independent callbacks and GetStats().
+replace_once("    pcf_deps.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();\n", "")
+replace_once("\n  StartRtcEventLogging();\n", "")
+replace_once("""  // Stop recording into the buffer, otherwise WebRTC might try to record
+  // events into the buffer while closing the connection, after |this| has been
+  // destroyed.
+  StopRtcEventLogging();
+""", "")
+
 insert_after('#include "remoting/protocol/webrtc_transport.h"',
              '\n#include "remote_desktop/shared/runtime.h"')
 insert_after('#include "remote_desktop/shared/runtime.h"',
@@ -40,15 +51,30 @@ insert_after("    pcf_deps.env = WebRtcEnvironment();", """
       pcf_deps.env = environment.Create();
     }
 """)
+insert_after('#include "remote_desktop/shared/runtime.h"',
+             '\n#include "remote_desktop/shared/ice_fallback.h"')
+insert_after("    pcf_deps.adm = audio_module_;", """
+    const bool relay_only = remote_desktop::UseRelayOnly();
+    if (!relay_only)
+      pcf_deps.env = remote_desktop::WithStreamRelayGathering(*pcf_deps.env);
+""")
+insert_after("    dependencies.allocator = std::move(port_allocator);", """
+    if (!relay_only)
+      dependencies.ice_transport_factory =
+          remote_desktop::MakeDesktopIceTransportFactory();
+""")
 insert_after("    webrtc::PeerConnectionInterface::RTCConfiguration rtc_config;", """
     // This setting is fixed at PeerConnection creation, before ICE selection.
     // Bound media bursts on sending peers without delaying audio or RTX.
     if (transport->transport_context_->role() == TransportRole::SERVER)
       rtc_config.pacer_burst_interval = webrtc::TimeDelta::Millis(5);
-    if (remote_desktop::UseRelayOnly())
+    remote_desktop::ConfigureDesktopIce(rtc_config);
+    if (relay_only)
       rtc_config.type = webrtc::PeerConnectionInterface::kRelay;
 """)
 insert_after("      event.selected_candidate_pair.remote_candidate();", """
+  peer_connection_wrapper_->Selected(local_candidate.type_name(),
+                                     remote_candidate.type_name());
   remote_desktop::Status(base::StringPrintf(
       "ICE_SELECTED policy=%s local=%s remote=%s transport=%s candidate_protocol=%s",
       remote_desktop::UseRelayOnly() ? "relay" : "all",
@@ -61,6 +87,7 @@ insert_after('#include "remote_desktop/shared/runtime.h"',
              '\n#include "remote_desktop/shared/video_stats_sampler.h"')
 insert_after('#include "remote_desktop/shared/runtime.h"',
              '\n#include "remote_desktop/shared/host_video.h"'
+             '\n#include "remote_desktop/shared/ice_timing.h"'
              '\n#include "remote_desktop/shared/system_audio.h"')
 insert_after("      : transport_(transport) {", """
     if (transport->transport_context_->role() == TransportRole::SERVER)
@@ -69,7 +96,7 @@ insert_after("  PeerConnectionWrapper& operator=(const PeerConnectionWrapper&) =
   remote_desktop::VideoRates CurrentRates() {
     const bool relay = transport_->connection_relayed_.value_or(false);
     return video_.Rates(relay, transport_->transport_protocol_,
-        relay || video_.active() ? transport_->transport_context_->GetTurnMaxRateKbps() : 0,
+        transport_->transport_context_->GetTurnMaxRateKbps(),
         transport_->preferred_min_bitrate_bps_, transport_->preferred_max_bitrate_bps_);
   }
 
@@ -78,6 +105,10 @@ insert_after("  PeerConnectionWrapper& operator=(const PeerConnectionWrapper&) =
     video_.Detach();
     if (owns_video_limit_)
       remote_desktop::host_video_limit_bps.store(remote_desktop::kMaxVideoBps);
+  }
+
+  void Selected(std::string_view local, std::string_view remote) {
+    video_stats_.Selected(peer_connection_.get(), local, remote);
   }
 
   void PathChanged(bool relay, const std::string& protocol) {

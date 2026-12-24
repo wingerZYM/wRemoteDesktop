@@ -47,6 +47,10 @@ int RunViewer(std::string invitation) {
     events += "CONSENT_DECLINED\nUNREACHABLE\n";
   } else if (invitation == "444444444444") {
     events += "CONNECTED\nFIRST_FRAME 1280x720\n";
+  } else if (invitation == "666666666666") {
+    // The Host can stop after a frame and close the transport before exit.
+    events += "CONSENT_ACCEPTED\nCONNECTED\nFIRST_FRAME 1280x720\n"
+              "CONNECTION_FAILED\n";
   } else if (invitation == "555555555555") {
     // Exercise the real 60-second startup deadline and 8-second Job deadline.
     Sleep(INFINITE);
@@ -65,6 +69,10 @@ int RunViewer(std::string invitation) {
   if (!WriteFile(output, events.data(), events.size(), &bytes, nullptr) ||
       bytes != events.size()) {
     return 2;
+  }
+  if (invitation == "666666666666") {
+    DestroyWindow(desktop);
+    return 0;
   }
   if (invitation != "333333333333") {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);

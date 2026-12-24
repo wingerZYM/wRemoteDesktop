@@ -137,20 +137,40 @@ class NetworkPolicy {
 };
 
 // Capture and encoder callbacks are on separate sequences in a Host child.
-// An epoch invalidates all pending top-offs when conditions change.
+// Cumulative per Host child. Count frames reaching the wrapper after
+// coalescing separately from timer-driven repeats of its previous input.
+inline constinit std::atomic<uint64_t> video_input_frames{0};
 inline constinit std::atomic<uint64_t> video_motion_frames{0};
+inline constinit std::atomic<uint64_t> extrapolated_frames{0};
+inline constinit std::atomic<bool> limit_av1_extrapolation{false};
+// An epoch invalidates all pending top-offs when conditions change.
 inline constinit std::atomic<uint64_t> refinement_epoch{0};
 inline constinit std::atomic<bool> allow_refinement{false};
 inline constinit std::atomic<bool> allow_h264_refinement{false};
 inline constinit std::atomic<uint64_t> refined_frames{0};
+inline constinit std::atomic<uint64_t> h264_refine_skipped{0};
+inline constinit std::atomic<uint64_t> h264_refine_sent{0};
+inline constinit std::atomic<uint64_t> h264_refine_rejected{0};
+inline constinit std::atomic<uint64_t> h264_refine_bytes{0};
+inline constinit std::atomic<uint64_t> h264_budget_skipped{0};
+inline constinit std::atomic<uint64_t> h264_budget_limited{0};
+inline constinit std::atomic<uint64_t> h264_recheck_requested{0};
+inline constinit std::atomic<uint64_t> h264_recheck_polled{0};
+inline constinit std::atomic<uint64_t> h264_recheck_allowed{0};
 
 // A single Host H.264 sender may replace a lost prediction chain at a
 // confirmed stop. Never carry a request through a suspended encoder.
 inline constexpr int kStopKeyLifetimeMs = 2000;
 inline constinit std::atomic<int64_t> stop_key_deadline_ms{0};
-inline bool TakeStopKey(int64_t now) {
+// Recover the Host request time from the same exchange that consumes it.
+// This clock does not include the delay before the Host detected the stop.
+inline std::optional<int64_t> TakeStopKey(int64_t now) {
   const auto deadline = stop_key_deadline_ms.exchange(0);
-  return deadline > now && now >= deadline - kStopKeyLifetimeMs;
+  if (deadline <= now || deadline < kStopKeyLifetimeMs ||
+      now < deadline - kStopKeyLifetimeMs) {
+    return std::nullopt;
+  }
+  return deadline - kStopKeyLifetimeMs;
 }
 
 // A sparse delta can spend part of the drained HRD on text. Bound the
@@ -180,11 +200,36 @@ BudgetResult CommitBudget(int previous, int requested, Apply apply) {
   return {safe, false, apply(safe)};
 }
 
+inline constexpr int kH264RefineWindowMs = 8000;
+inline constexpr int kH264RefineIntervalMs = 550;
+
+// Optional deltas after either IDR share the original stop deadline.
+// This snapshot belongs to one input. Never carry it through a key retry.
+struct H264RefinementBudget {
+  int64_t stop_ms;
+  uint64_t epoch;
+  uint64_t key_bytes;
+  int best_qp;
+  bool replacement = true;
+  // Nonzero only on the single extra input before the next regular slot.
+  int early_kbps = 0;
+  bool operator==(const H264RefinementBudget&) const = default;
+
+  // A missing QP skips this optional input before it becomes a reference.
+  std::optional<int> SelectQp(int64_t now_ms,
+                              int kbps,
+                              int fullness,
+                              int still_qp,
+                              uint64_t queued_bytes = 0,
+                              bool allow_partial = false) const;
+};
+
 // Per H.264 stream. A skipped input never consumes the latest desktop
 // update. After motion subsides, sample the current pixels once more even
 // if the transport coalesced the final update into an empty rectangle.
 class H264Refresh {
  public:
+  H264Refresh();
   bool Capture(int64_t now_ms,
                bool changed,
                bool key,
@@ -192,13 +237,36 @@ class H264Refresh {
                bool refine = false,
                uint64_t epoch = 0,
                bool stop_key = false);
+  // Delivered on the wrapper sequence before Completed(false).
+  void RequestEarlyCheck(int kbps);
   bool refining() const { return optional_; }
-  void Completed(bool sent) { pending_ = !sent && !optional_; }
+  bool replacement_input() const { return late_key_; }
+  std::optional<H264RefinementBudget> budget() const {
+    return optional_ && budget_ && budget_->replacement ? budget_
+                                                        : std::nullopt;
+  }
+  // A normal stop only participates after a QP 51 key and an accepted
+  // QP 51 delta. Without a measured backlog it keeps the ordinary QP.
+  std::optional<H264RefinementBudget> candidate() const {
+    return optional_ && first_delta_ ? budget_ : budget();
+  }
+  void Completed(bool sent,
+                 uint64_t encoded_bytes = 0,
+                 int qp = 0,
+                 bool key = false);
 
  private:
   bool pending_ = false;
   bool optional_ = false;
   bool after_stop_key_ = false;
+  bool late_key_ = false;
+  bool stop_key_ = false;
+  bool first_delta_ = false;
+  bool partial_sent_ = false;
+  bool early_used_ = false;
+  int early_kbps_ = 0;
+  int64_t early_ms_ = 0;
+  std::optional<H264RefinementBudget> budget_;
   int64_t settle_at_ = -1;
   int64_t last_change_ = -1;
   int64_t next_refine_ = -1;

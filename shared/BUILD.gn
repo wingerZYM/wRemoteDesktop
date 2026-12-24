@@ -18,6 +18,10 @@ source_set("diagnostics") {
   sources = [
     "diagnostics.cc",
     "diagnostics.h",
+    "h264_observation.cc",
+    "h264_observation.h",
+    "h264_send_budget.cc",
+    "h264_send_budget.h",
     "video_measurements.h",
     "video_sample.cc",
   ]
@@ -163,10 +167,38 @@ if (is_win || is_linux || is_mac) {
     deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
   }
 
+  # In standalone builds the RTP implementation is a static archive. Supply
+  # the egress object in the client before the archive, not in Chromium or
+  # the signaling service. Do not interpose on a shared WebRTC component.
+  if ((is_mac || is_linux) && !is_component_build) {
+    action("prepare_egress") {
+      script = "prepare_egress.py"
+      inputs = [ "//third_party/webrtc/modules/rtp_rtcp/source/rtp_sender_egress.cc" ]
+      outputs = [ "$target_gen_dir/session_egress.cc" ]
+      args = rebase_path(inputs + outputs, root_build_dir)
+    }
+    source_set("session_egress") {
+      sources = get_target_outputs(":prepare_egress")
+      configs += [
+        "//third_party/webrtc:common_config",
+        "//third_party/webrtc:library_impl_config",
+      ]
+      deps = [
+        ":diagnostics",
+        ":prepare_egress",
+        "//third_party/webrtc_overrides:webrtc_component",
+      ]
+    }
+  }
+
   source_set("session_transport") {
     sources = get_target_outputs(":prepare_transport") + [
       "host_video.cc",
       "host_video.h",
+      "ice_fallback.cc",
+      "ice_fallback.h",
+      "ice_selection.h",
+      "ice_timing.h",
       "video_stats_sampler.cc",
       "video_stats_sampler.h",
     ]
@@ -185,6 +217,9 @@ if (is_win || is_linux || is_mac) {
       "//services/network/public/cpp",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
+    if ((is_mac || is_linux) && !is_component_build) {
+      deps += [ ":session_egress" ]
+    }
     if (is_win && wrd_windows_h264) {
       deps += [ "//remote_desktop/viewer/win/h264:decoder" ]
     } else if (is_mac) {

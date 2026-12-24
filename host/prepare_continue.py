@@ -1,4 +1,4 @@
-"""Localize the periodic sharing prompt. The upstream controller owns timing and input."""
+"""Adapt the local prompt and its upstream timer in one translation unit."""
 from pathlib import Path
 import re
 import sys
@@ -10,7 +10,34 @@ def replace(source, old, new):
     return source.replace(old, new)
 
 
-src, out = map(Path, sys.argv[1:])
+HEADER = '#include "remoting/host/continue_window.h"'
+
+
+def prepare_controller(header, controller):
+    # Keep the upstream activation delay, input handling and disconnect timer.
+    # Both the first and repeated waits read the same approved session value.
+    definition = header.read_text(encoding="utf-8").replace(
+        "REMOTING_HOST_CONTINUE_WINDOW_H_", "WRD_HOST_CONTINUE_WINDOW_H_")
+    body = replace(controller.read_text(encoding="utf-8"), HEADER, definition)
+    body = replace(body, "constexpr base::TimeDelta kSessionExpirationTimeout = base::Minutes(30);",
+                   "base::TimeDelta WRDReminderInterval() {\n"
+                   "  return base::Minutes(remote_desktop::prefs::ApprovedMinutes());\n}")
+    if body.count("kSessionExpirationTimeout") != 2:
+        raise ValueError("Review both continue-sharing timer starts")
+    body = body.replace("kSessionExpirationTimeout", "WRDReminderInterval()")
+    return body
+
+
+if sys.argv[1] == "--timer-test":
+    header, controller, out = map(Path, sys.argv[2:])
+    timer = prepare_controller(header, controller)
+    feature = "#define WRD_DELAYED_CONFIRMATION 1\n" if "activation_delay_timer_" in timer else ""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(feature + re.sub(r"\bContinueWindow\b", "WRDContinueWindow", timer),
+                   encoding="utf-8")
+    sys.exit(0)
+
+src, header, controller, out = map(Path, sys.argv[1:])
 text = src.read_text(encoding="utf-8")
 text = replace(text, "HostWindow::CreateContinueWindow()", "CreateAssistContinueWindow()")
 # Some upstream implementations also reside in libcommon. Keep C++ symbols
@@ -56,5 +83,7 @@ else:
 includes = ('#include "remote_desktop/app/l10n/language.h"\n'
             '#include "remote_desktop/host/sharing_indicator.h"\n'
             'namespace wrd_ui = remote_desktop::l10n;\n')
+text = re.sub(r"\bContinueWindow\b", "WRDContinueWindow", replace(text, HEADER, prepare_controller(header, controller)))
+includes += '#include "remote_desktop/app/settings/preferences.h"\n'
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(includes + text, encoding="utf-8")

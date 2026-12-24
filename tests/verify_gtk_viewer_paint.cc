@@ -1,12 +1,12 @@
 #include <epoxy/gl.h>
 #include <gtk/gtk.h>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include <array>
 #include <cmath>
 
-#include "base/check.h"
-#include "base/logging.h"
 #include "base/compiler_specific.h"
+#include "base/logging.h"
 #include "remote_desktop/viewer/linux/gl_frame.h"
 
 namespace {
@@ -24,10 +24,10 @@ DISABLE_CFI_ICALL void SetStaleError() {
 }
 }  // namespace
 
-int main() {
+TEST(GtkPaintTest, ScalingLetterboxAndRecovery) {
   if (!gtk_init_check(nullptr, nullptr)) {
     LOG(ERROR) << "This test needs a GTK display.";
-    return 1;
+    FAIL();
   }
   GtkWidget* window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   auto* area = GTK_GL_AREA(gtk_gl_area_new());
@@ -38,7 +38,7 @@ int main() {
   gtk_gl_area_make_current(area);
   if (const auto* error = gtk_gl_area_get_error(area)) {
     LOG(ERROR) << "GtkGLArea: " << error->message;
-    return 1;
+    FAIL();
   }
   gtk_gl_area_attach_buffers(area);
   constexpr int kSize = 32;
@@ -56,9 +56,9 @@ int main() {
   SetStaleError();
   remote_desktop::GlFrame renderer;
   auto paint = [&](int extent, int serial) {
-    CHECK(renderer.Paint(frame.front().data(), kSize, kSize,
-                         kPitch * sizeof(Pixel), serial,
-                         {8, 6, double(extent), double(extent)}, 1, 64));
+    EXPECT_TRUE(renderer.Paint(frame.front().data(), kSize, kSize,
+                               kPitch * sizeof(Pixel), serial,
+                               {8, 6, double(extent), double(extent)}, 1, 64));
   };
   // Check letterboxing, padded stride and BGRA.
   // Switch mip levels in both directions on the very same uploaded frame.
@@ -66,22 +66,23 @@ int main() {
     paint(extent, 1);
     auto top = ReadPixel(9, 64 - 6 - 1);
     auto bottom = ReadPixel(9, 64 - 6 - extent);
-    CHECK(std::abs(top[0] - 128) <= 1 && top[1] == 0 && top[2] == 0);
-    CHECK(std::abs(bottom[2] - 128) <= 1 && bottom[0] == 0 && bottom[1] == 0);
-    CHECK(ReadPixel(0, 0) == (Pixel{0, 0, 0, 255}));
+    EXPECT_TRUE(std::abs(top[0] - 128) <= 1 && top[1] == 0 && top[2] == 0);
+    EXPECT_TRUE(std::abs(bottom[2] - 128) <= 1 && bottom[0] == 0 &&
+                bottom[1] == 0);
+    EXPECT_TRUE(ReadPixel(0, 0) == (Pixel{0, 0, 0, 255}));
   }
   paint(32, 1);
-  CHECK(ReadPixel(9, 57) == (Pixel{255, 0, 0, 255}));
-  CHECK(ReadPixel(10, 26) == (Pixel{0, 0, 0, 255}));
-  CHECK(ReadPixel(9, 26) == (Pixel{0, 0, 255, 255}));
+  EXPECT_TRUE(ReadPixel(9, 57) == (Pixel{255, 0, 0, 255}));
+  EXPECT_TRUE(ReadPixel(10, 26) == (Pixel{0, 0, 0, 255}));
+  EXPECT_TRUE(ReadPixel(9, 26) == (Pixel{0, 0, 255, 255}));
   paint(48, 1);  // Halfway between the first two texels, with edge clamping.
   const auto enlarged = ReadPixel(9, 57);
-  CHECK(std::abs(enlarged[0] - 143) <= 1 && enlarged[1] == 0 &&
-        enlarged[2] == 0 && enlarged[3] == 255);
-  CHECK(ReadPixel(0, 0) == (Pixel{0, 0, 0, 255}));
+  EXPECT_TRUE(std::abs(enlarged[0] - 143) <= 1 && enlarged[1] == 0 &&
+              enlarged[2] == 0 && enlarged[3] == 255);
+  EXPECT_TRUE(ReadPixel(0, 0) == (Pixel{0, 0, 0, 255}));
   frame.fill({0, 255, 0, 0});
   paint(4, 2);
-  CHECK(ReadPixel(9, 56) == (Pixel{0, 255, 0, 255}));
+  EXPECT_TRUE(ReadPixel(9, 56) == (Pixel{0, 255, 0, 255}));
   renderer.Release();
   gtk_widget_destroy(window);
 }

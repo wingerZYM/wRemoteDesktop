@@ -956,6 +956,7 @@ void Show(HWND owner, Page page) {
   r.windows.push_back(std::move(window));
 }
 constexpr std::pair<Command, Id> kCommands[] = {
+    {Command::kPreferences, Id::kPreferences},
     {Command::kConnection, Id::kConnectionInfo},
     {Command::kDiagnostics, Id::kExportDiagnostics},
     {Command::kHelp, Id::kHelpDocs},
@@ -969,6 +970,8 @@ void AppendWinMenu(HMENU menu) {
     return;
   }
   for (auto [command, id] : kCommands) {
+    if (command == Command::kPreferences && GetMenuState(menu, static_cast<UINT>(command), MF_BYCOMMAND) != UINT(-1))
+      continue;
     if (command == Command::kConnection || command == Command::kHelp ||
         command == Command::kAbout || command == Command::kExit) {
       AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -983,6 +986,10 @@ void RefreshWinMenu(HMENU menu) {
   }
 }
 bool HandleWinCommand(HWND owner, unsigned id) {
+  if (id == static_cast<unsigned>(Command::kPreferences)) {
+    ShowWinSettings(owner);
+    return true;
+  }
   if (id < static_cast<unsigned>(Command::kConnection) ||
       id > static_cast<unsigned>(Command::kExit)) {
     return false;

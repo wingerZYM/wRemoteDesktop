@@ -15,6 +15,9 @@ ENUMS = {
     "adapt_reason": {"missing", "idle", "hold", "stable", "raise", "congested", "severe", "cooldown"},
     "adaptive_mode": {"on", "fixed", "observe"},
     "route": {"direct", "relay"},
+    "ice_local": {"host", "srflx", "prflx", "relay"},
+    "ice_remote": {"host", "srflx", "prflx", "relay"},
+    "ice_resolved_remote": {"host", "srflx", "relay"},
     "transport": {"tcp", "tls", "udp"},
     "encoder_codec": {"AV1", "H264", "VP8", "VP9"},
     "encoder_backend": {"hardware", "software", "libaom", "OpenH264"},
@@ -29,15 +32,27 @@ METRICS = ("feedback_sequence", "feedback_stream", "feedback_ms", "visible", "qu
            "host_capture_us", "host_scale_us", "host_encode_us", "host_encoded_fps",
            "adaptive_write", "adaptive_epoch", "initial_bps", "hard_bps", "proposed_bps", "applied_bps",
            "applied_ok", "baseline_ms", "excess_ms", "retry_permille", "moving", "refined_frames",
-           "encoder_moving", "capture_moving",
+           "encoder_moving", "capture_moving", "encoder_inputs", "encoder_changes",
+           "extrapolated_frames", "h264_refine_allowed", "h264_refine_skipped",
+           "h264_refine_sent", "h264_refine_rejected", "h264_refine_bytes",
+           "h264_budget_skipped", "h264_budget_limited",
+           "h264_recheck_requested", "h264_recheck_polled", "h264_recheck_allowed",
+           "h264_stop_arm_ms", "h264_stop_input_ms",
+           "h264_progress_key_bytes", "h264_reported_queue_bytes", "h264_input_queue_bytes",
+           "h264_progress_age_ms", "h264_progress_candidate",
+           "h264_history_key_bytes", "h264_qp46_bytes",
+           "h264_history_used", "h264_first_delta_bytes", "h264_first_delta_qp",
+           "source_previous_ms", "source_changed_ms", "source_quiet_ms",
+           "ice_generation",
            "width", "height", "limit_bps", "limit_ok", "start_bps",
            "sender_limit_bps", "sender_ok", "sender_count", "sender_failures",
            "available_bps", "pair_rtt_ms", "requested_video_bps",
            "adjusted_video_bps", "encoder_request_bps", "vt_average_bps")
 DELTAS = ("sample_ms", "encoded_bytes", "encoded_frames", "key_frames",
           "primary_bytes", "retry_bytes", "nack_delta", "pli_delta")
+TIMING = ("rtp_packets_sent", "rtp_send_delay_us")
 COLUMNS = (*BASE, "state", *ENUMS, *METRICS, *DELTAS, "encoded_bps",
-           "primary_bps", "retry_bps", "retry_pct")
+           "primary_bps", "retry_bps", "retry_pct", *TIMING, "rtp_mean_delay_us")
 LINE = re.compile(r"^(?:[0-9.]+\s+)?VIDEO_SAMPLE (.*)$")
 LIMIT = re.compile(r"^(?:[0-9.]+\s+)?VIDEO_LIMIT relay=1 transport=(tcp|tls) "
                    r"min=\d+ start=\d+ max=([0-9]{1,9}) ok=1$")
@@ -79,7 +94,7 @@ def parse(stream):
             if not isinstance(data, dict) or data.get("schema") != 1:
                 raise ValueError
             row = {}
-            for key in (*BASE, *METRICS, *DELTAS):
+            for key in (*BASE, *METRICS, *DELTAS, *TIMING):
                 if key in data:
                     value = str(data[key])
                     if not re.fullmatch(r"[0-9]{1,13}", value):
@@ -90,6 +105,8 @@ def parse(stream):
                     if data[key] not in choices:
                         raise ValueError
                     row[key] = data[key]
+            if "ice_generation" in row and not 0 < row["ice_generation"] <= 0xffffffff:
+                raise ValueError
             if "initial_bps" in row and not 0 < row["initial_bps"] <= 100000000:
                 raise ValueError
             if not all(key in row for key in BASE):
@@ -118,6 +135,16 @@ def replay(samples):
                  and all(k in row for k in DELTAS)
                  and row["key_frames"] <= row["encoded_frames"])
         previous = sample
+        # Timing is optional on older senders. Divide summed delay by all
+        # packets, not by bytes or by the number of primary packets.
+        row.pop("rtp_mean_delay_us", None)
+        packets = row.get("rtp_packets_sent")
+        delay = row.get("rtp_send_delay_us")
+        if not valid or packets is None or delay is None or (not packets and delay):
+            for key in TIMING:
+                row.pop(key, None)
+        elif packets:
+            row["rtp_mean_delay_us"] = (delay + packets // 2) // packets
         if not valid:
             for key in DELTAS:
                 row.pop(key, None)

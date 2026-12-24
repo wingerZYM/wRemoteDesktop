@@ -23,7 +23,8 @@ constexpr bool IsTcpRelay(bool relayed, std::string_view protocol) {
 // candidate itself does not carry the protocol of its TURN allocation.
 constexpr bool TcpDownlink(std::optional<int> minimum,
                            std::optional<int> maximum) {
-  return minimum == 0 && maximum == kTcpVideoMaxBps;
+  // A lower user cap still carries the zero-floor TCP/TLS hint.
+  return minimum == 0 && maximum && *maximum > 0 && *maximum <= kTcpVideoMaxBps;
 }
 
 struct VideoRates {
@@ -33,6 +34,23 @@ struct VideoRates {
   bool operator==(const VideoRates&) const = default;
 };
 
+constexpr int TurnLimitBps(int kbps) {
+  return (kbps > 0 ? std::min(kbps, 100000) : kTurnMaxKbps) * 1000;
+}
+
+// Advertise the local allocation limit even when only the Viewer sees a
+// relay. A direct selection must clear it without losing a user preference.
+constexpr int ViewerReceiveLimit(bool relay, bool tcp, int kbps, int user_bps) {
+  if (!relay) {
+    return user_bps;
+  }
+  int cap = TurnLimitBps(kbps);
+  if (tcp) {
+    cap = std::min(cap, kTcpVideoMaxBps);
+  }
+  return user_bps > 0 ? std::min(cap, user_bps) : cap;
+}
+
 // Either endpoint can be the one using a stream-oriented TURN connection.
 // The Viewer signals its downlink limit via the existing control channel.
 constexpr VideoRates VideoSendRates(bool relayed,
@@ -40,15 +58,14 @@ constexpr VideoRates VideoSendRates(bool relayed,
                                     int turn_kbps,
                                     std::optional<int> minimum,
                                     std::optional<int> maximum) {
-  int cap = 100000000;
-  if (relayed) {
-    cap = (turn_kbps > 0 ? std::min(turn_kbps, 100000) : kTurnMaxKbps) * 1000;
-  }
+  // A TURN allocation can appear as a peer-reflexive UDP candidate on
+  // the Host. The legacy Viewer's TCP/TLS hint can only tighten the cap.
+  const bool tcp =
+      IsTcpRelay(relayed, protocol) || TcpDownlink(minimum, maximum);
+  int cap = relayed || tcp ? TurnLimitBps(turn_kbps) : 100000000;
   if (maximum && *maximum > 0) {
     cap = std::min(cap, *maximum);
   }
-  const bool tcp = IsTcpRelay(relayed, protocol) ||
-                   (relayed && TcpDownlink(minimum, maximum));
   if (tcp) {
     cap = std::min(cap, kTcpVideoMaxBps);
     return {0, cap, std::min(cap, kTcpVideoStartBps)};

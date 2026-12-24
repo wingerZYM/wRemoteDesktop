@@ -29,6 +29,8 @@
 #include "remote_desktop/host/codec/encoder.h"
 #include "remote_desktop/shared/adaptive_video.h"
 #include "remote_desktop/shared/diagnostics.h"
+#include "remote_desktop/shared/h264_observation.h"
+#include "remote_desktop/shared/h264_send_budget.h"
 #include "remote_desktop/shared/runtime.h"
 #include "remote_desktop/shared/video_feedback.h"
 #include "remote_desktop/shared/video_rate.h"
@@ -49,6 +51,10 @@ namespace remote_desktop {
 namespace {
 using Encoder = remoting::WebrtcVideoEncoder;
 using Result = Encoder::EncodeResult;
+// Return the optional early-check ceiling with this exact input. A timed
+// out worker must never update the wrapper for a later encoder.
+using WorkerDone = base::OnceCallback<
+    void(Result, std::unique_ptr<Encoder::EncodedFrame>, int)>;
 using Vea = media::VideoEncodeAccelerator;
 using Factory = media::GpuVideoEncodeAcceleratorFactory;
 
@@ -103,11 +109,13 @@ class Session final : public Vea::Client {
 
   void Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
               Encoder::FrameParams params,
-              Encoder::EncodeCallback done) {
+              WorkerDone done,
+              std::optional<H264RefinementBudget> budget) {
     if (failed_ || done_ || params.fps <= 0 || !params.duration.is_positive()) {
-      std::move(done).Run(Result::UNKNOWN_ERROR, nullptr);
+      std::move(done).Run(Result::UNKNOWN_ERROR, nullptr, 0);
       return;
     }
+    budget_ = budget;
     frame_ = std::move(frame);
     params_ = params;
     done_ = std::move(done);
@@ -196,7 +204,7 @@ class Session final : public Vea::Client {
       packet->profile = codec_ == webrtc::kVideoCodecAV1 ? 0 : Profile(codec_);
     }
     // Recycling a buffer may reenter NotifyErrorStatus.
-    std::move(done_).Run(Result::SUCCEEDED, std::move(packet));
+    std::move(done_).Run(Result::SUCCEEDED, std::move(packet), 0);
     ProvideBuffer();
   }
 
@@ -258,7 +266,7 @@ class Session final : public Vea::Client {
     failed_ = true;
     frame_.reset();
     if (done_) {
-      std::move(done_).Run(result, nullptr);
+      std::move(done_).Run(result, nullptr, 0);
     }
   }
 
@@ -301,6 +309,9 @@ class Session final : public Vea::Client {
     media::VideoEncoder::EncodeOptions options(params_.key_frame);
 #if BUILDFLAG(IS_MAC)
     if (controller_) {
+      if (!budget_ || params_.key_frame || !frame_->updated_region().is_empty()) {
+        retry_.reset();
+      }
       if (rate_kbps_ != params_.bitrate_kbps || rate_fps_ != params_.fps ||
           hrd_divisor_ != HrdDivisor()) {
         if (!controller_->UpdateRateControl(RateConfig())) {
@@ -317,20 +328,40 @@ class Session final : public Vea::Client {
       if (controller_->ComputeQP(rate_frame_) ==
           media::H264RateCtrlRTC::FrameDropDecision::kDrop) {
         frame_.reset();
-        std::move(done_).Run(Result::SUCCEEDED, nullptr);
+        std::move(done_).Run(Result::SUCCEEDED, nullptr, 0);
         return;
       }
       submitted_qp_ = controller_->GetQP();
       if (!params_.key_frame && frame_->updated_region().is_empty() &&
-          allow_h264_refinement.load()) {
+          (budget_ || allow_h264_refinement.load())) {
         // Only refine a static reference with an empty HRD. ComputeQP
         // above still owns all drops and PostEncodeUpdate debits actual
         // bytes, including any additional detail from this adjustment.
         int fullness[1] = {-1};
         controller_->GetBufferFullness(fullness, rate_frame_.timestamp);
-        submitted_qp_ = StillDeltaQp(submitted_qp_, fullness[0],
-                                     params_.bitrate_kbps,
-                                     int64_t{size_.width()} * size_.height());
+        const bool replacement = budget_ && budget_->replacement;
+        submitted_qp_ = StillDeltaQp(
+            submitted_qp_, replacement ? 0 : fullness[0], params_.bitrate_kbps,
+            int64_t{size_.width()} * size_.height());
+        if (budget_) {
+          int early_kbps = 0;
+          auto qp = H264SendBudget::Get().SelectQp(
+              *budget_, base::TimeTicks::Now().since_origin().InMilliseconds(),
+              params_.bitrate_kbps, fullness[0], submitted_qp_,
+              diagnostics::ReadEncodedTotals(), retry_, &early_kbps);
+          if (!qp || !allow_h264_refinement.load() ||
+              budget_->epoch != refinement_epoch.load()) {
+            ++h264_budget_skipped;
+            frame_.reset();
+            std::move(done_).Run(Result::SUCCEEDED, nullptr, early_kbps);
+            return;
+          }
+          if (*qp > submitted_qp_) {
+            ++h264_budget_limited;
+          }
+          retry_.reset();
+          submitted_qp_ = *qp;
+        }
       }
       options.quantizer = submitted_qp_;
     }
@@ -366,6 +397,7 @@ class Session final : public Vea::Client {
   int rate_fps_ = 0;
   int hrd_divisor_ = 0;
   int submitted_qp_ = 0;
+  std::shared_ptr<H264SendBudget::Retry> retry_;
 #endif
   gfx::Size coded_size_;
   base::TimeDelta timestamp_;
@@ -373,7 +405,8 @@ class Session final : public Vea::Client {
   base::WritableSharedMemoryMapping mapping_;
   std::unique_ptr<webrtc::DesktopFrame> frame_;
   Encoder::FrameParams params_;
-  Encoder::EncodeCallback done_;
+  std::optional<H264RefinementBudget> budget_;
+  WorkerDone done_;
   bool failed_ = false;
   std::unique_ptr<Vea> vea_;
   base::WeakPtrFactory<Session> weak_{this};
@@ -384,7 +417,8 @@ class Worker {
   explicit Worker(webrtc::VideoCodecType codec) : codec_(codec) {}
   void Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
               Encoder::FrameParams params,
-              Encoder::EncodeCallback done) {
+              WorkerDone done,
+              std::optional<H264RefinementBudget> budget) {
     bool controlled = false;
 #if BUILDFLAG(IS_MAC)
     const int fps = adaptive_video_fps.load();
@@ -398,10 +432,16 @@ class Worker {
 #endif
     if (!session_ || !session_->size().equals(frame->size()) ||
         session_->controlled() != controlled) {
+      // A rate-control mode change replaces the encoder even if the
+      // wrapper, dimensions and diagnostics generation did not change.
+      if (session_ && codec_ == webrtc::kVideoCodecH264 &&
+          H264Observation::Enabled()) {
+        H264Observation::ResetPath();
+      }
       session_.reset();
       session_ = std::make_unique<Session>(codec_, frame->size(), controlled);
     }
-    session_->Encode(std::move(frame), params, std::move(done));
+    session_->Encode(std::move(frame), params, std::move(done), budget);
   }
 
  private:
@@ -414,8 +454,10 @@ class Worker {
 
 class DesktopVeaEncoder final : public Encoder {
  public:
-  explicit DesktopVeaEncoder(webrtc::VideoCodecType codec)
-      : worker_(base::ThreadPool::CreateSingleThreadTaskRunner(
+  DesktopVeaEncoder(webrtc::VideoCodecType codec,
+                    std::shared_ptr<H264Refresh> refresh)
+      : refresh_(std::move(refresh)),
+        worker_(base::ThreadPool::CreateSingleThreadTaskRunner(
                     {base::MayBlock(), base::WithBaseSyncPrimitives(),
                      base::TaskPriority::HIGHEST},
                     base::SingleThreadTaskRunnerThreadMode::DEDICATED),
@@ -459,16 +501,23 @@ class DesktopVeaEncoder final : public Encoder {
     auto completion =
         base::BindOnce(&DesktopVeaEncoder::Complete, weak_.GetWeakPtr(),
                        std::move(done), request.bitrate_kbps);
+    // The wrapper serializes captures until this callback runs. Snapshot
+    // here, before posting to the driver, which can outlive a timeout.
     worker_.AsyncCall(&Worker::Encode)
         .WithArgs(std::move(frame), request,
-                  base::BindPostTaskToCurrentDefault(std::move(completion)));
+                  base::BindPostTaskToCurrentDefault(std::move(completion)),
+                  refresh_ ? refresh_->candidate() : std::nullopt);
   }
 
  private:
   void Complete(EncodeCallback done,
                 int request_kbps,
                 Result result,
-                std::unique_ptr<EncodedFrame> packet) {
+                std::unique_ptr<EncodedFrame> packet,
+                int early_kbps) {
+    if (early_kbps && refresh_) {
+      refresh_->RequestEarlyCheck(early_kbps);
+    }
     if (result == Result::SUCCEEDED && packet) {
       diagnostics::EncoderRequest(request_kbps * 1000);
     }
@@ -480,6 +529,7 @@ class DesktopVeaEncoder final : public Encoder {
   base::TimeTicks last_input_;
 #endif
   EncoderRate rate_;
+  const std::shared_ptr<H264Refresh> refresh_;
   base::SequenceBound<Worker> worker_;
   base::WeakPtrFactory<DesktopVeaEncoder> weak_{this};
 };
@@ -496,9 +546,11 @@ void InitializeLinuxVea() {
 }
 #endif
 
-std::unique_ptr<Encoder> CreateVeaEncoder(webrtc::VideoCodecType codec,
-                                          webrtc::DesktopSize size,
-                                          int fps) {
+std::unique_ptr<Encoder> CreateVeaEncoder(
+    webrtc::VideoCodecType codec,
+    webrtc::DesktopSize size,
+    int fps,
+    std::shared_ptr<H264Refresh> refresh) {
   if ((codec != webrtc::kVideoCodecAV1 && codec != webrtc::kVideoCodecH264) ||
       size.is_empty() || fps <= 0) {
     return nullptr;
@@ -512,6 +564,6 @@ std::unique_ptr<Encoder> CreateVeaEncoder(webrtc::VideoCodecType codec,
 #elif BUILDFLAG(IS_LINUX) && !defined(WRD_VEA_VAAPI)
   return nullptr;
 #endif
-  return std::make_unique<DesktopVeaEncoder>(codec);
+  return std::make_unique<DesktopVeaEncoder>(codec, std::move(refresh));
 }
 }  // namespace remote_desktop

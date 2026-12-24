@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <thread>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include "base/at_exit.h"
 #include "base/command_line.h"
@@ -7,9 +8,8 @@
 #include "remote_desktop/host/mac/host_platform.h"
 #include "remoting/host/clipboard.h"
 
-int main(int argc, char** argv) {
+TEST(MacClipboardTest, InitializeOnNetworkThread) {
   base::AtExitManager at_exit;
-  base::CommandLine::Init(argc, argv);
   const bool desktop = base::CommandLine::ForCurrentProcess()->HasSwitch("ui");
   auto main_tasks = remote_desktop::CreateMacHostTaskExecutor(desktop);
   bool created = false;
@@ -23,10 +23,11 @@ int main(int argc, char** argv) {
   });
   network.join();
   base::RunLoop().RunUntilIdle();
-  if (!created) {
-    std::puts("FAIL Host clipboard initialization: no usable main task runner");
-    return 1;
-  }
-  std::puts("PASS Host clipboard created and destroyed from the network thread");
-  return 0;
+  EXPECT_TRUE(created);
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  return RUN_ALL_TESTS();
 }

@@ -5,10 +5,13 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include "build/build_config.h"
 #if BUILDFLAG(IS_MAC)
 #include <VideoToolbox/VideoToolbox.h>
+
+#include "remote_desktop/tests/h264_stop_check.h"
 
 #include "remote_desktop/viewer/mac/codec/decoder.h"
 #include "remote_desktop/viewer/mac/codec/vt_session.h"
@@ -18,7 +21,6 @@
 #endif
 
 #include "base/at_exit.h"
-#include "base/check.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -36,7 +38,15 @@
 #include "third_party/openh264/src/codec/api/wels/codec_api.h"
 #include "third_party/webrtc/api/environment/environment_factory.h"
 #include "third_party/webrtc/api/video_codecs/builtin_video_decoder_factory.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
+
+#if BUILDFLAG(IS_MAC)
+namespace remote_desktop::test {
+H264StopStream::H264StopStream() = default;
+H264StopStream::~H264StopStream() = default;
+}  // namespace remote_desktop::test
+#endif
 
 namespace {
 #if BUILDFLAG(IS_MAC)
@@ -44,10 +54,10 @@ void CheckPixelAperture() {
   // An 8x8 full-range NV12 buffer with a 5x3 aperture. The luma pattern
   // distinguishes top-down addressing from Core Video's lower-left origin.
   base::apple::ScopedCFTypeRef<CVPixelBufferRef> buffer;
-  CHECK_EQ(CVPixelBufferCreate(nullptr, 8, 8,
-                               kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-                               nullptr, buffer.InitializeInto()),
-           kCVReturnSuccess);
+  EXPECT_EQ(CVPixelBufferCreate(nullptr, 8, 8,
+                                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                                nullptr, buffer.InitializeInto()),
+            kCVReturnSuccess);
   const CFStringRef keys[] = {kCVImageBufferCleanApertureWidthKey,
                               kCVImageBufferCleanApertureHeightKey,
                               kCVImageBufferCleanApertureHorizontalOffsetKey,
@@ -65,9 +75,9 @@ void CheckPixelAperture() {
   CVBufferSetAttachment(buffer.get(), kCVImageBufferCleanApertureKey,
                         aperture.get(), kCVAttachmentMode_ShouldPropagate);
   const auto rect = CVImageBufferGetCleanRect(buffer.get());
-  CHECK_EQ(rect.size.width, 5);
-  CHECK_EQ(rect.size.height, 3);
-  CHECK_EQ(CVPixelBufferLockBaseAddress(buffer.get(), 0), kCVReturnSuccess);
+  EXPECT_EQ(rect.size.width, 5);
+  EXPECT_EQ(rect.size.height, 3);
+  EXPECT_EQ(CVPixelBufferLockBaseAddress(buffer.get(), 0), kCVReturnSuccess);
   for (size_t plane = 0; plane < 2; ++plane) {
     auto stride = CVPixelBufferGetBytesPerRowOfPlane(buffer.get(), plane);
     auto* base = static_cast<uint8_t*>(
@@ -83,31 +93,35 @@ void CheckPixelAperture() {
   }
   CVPixelBufferUnlockBaseAddress(buffer.get(), 0);
   auto pixels = remote_desktop::MacVTDecodeSession::CopyPixels(buffer.get());
-  CHECK(pixels && pixels->width() == 5 && pixels->height() == 3);
-  CHECK_EQ(*pixels->DataY(), 16);
+  EXPECT_TRUE(pixels && pixels->width() == 5 && pixels->height() == 3);
+  EXPECT_EQ(*pixels->DataY(), 16);
   // SAFETY: (4,2) is the last pixel in the checked 5x3 output.
-  CHECK_EQ(UNSAFE_BUFFERS(pixels->DataY()[2 * pixels->StrideY() + 4]), 235);
-  CHECK_EQ(*pixels->DataU(), 128);
-  CHECK_EQ(*pixels->DataV(), 128);
+  EXPECT_EQ(UNSAFE_BUFFERS(pixels->DataY()[2 * pixels->StrideY() + 4]), 235);
+  EXPECT_EQ(*pixels->DataU(), 128);
+  EXPECT_EQ(*pixels->DataV(), 128);
 }
 #elif BUILDFLAG(IS_LINUX)
 void CheckVaOutputSlot() {
   // 1080p Main, POC type 2, two references, zero reorder and a two-slot
   // DPB. The following PPS must survive verbatim. Byte 17 ends the VUI.
-  uint8_t input[]{0, 0, 0, 1, 0x67, 0x4d, 0, 0x28, 0xdb, 1, 0xe0, 8,
-                  0x9a, 1, 0xb4, 0x11, 8, 0xdc, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80};
+  uint8_t input[]{0, 0,    0, 1,    0x67, 0x4d, 0,    0x28, 0xdb,
+                  1, 0xe0, 8, 0x9a, 1,    0xb4, 0x11, 8,    0xdc,
+                  0, 0,    1, 0x68, 0xce, 0x3c, 0x80};
   webrtc::EncodedImage image;
-  image.SetEncodedData(webrtc::EncodedImageBuffer::Create(input, sizeof(input)));
+  image.SetEncodedData(
+      webrtc::EncodedImageBuffer::Create(input, sizeof(input)));
   auto adjusted = remote_desktop::PrepareVaH264Keyframe(image);
-  CHECK(adjusted && adjusted->size() == sizeof(input));
+  EXPECT_TRUE(adjusted && adjusted->size() == sizeof(input));
   input[17] = 0xc9;  // Same SPS with max_dec_frame_buffering = 3.
-  CHECK(std::equal(std::begin(input), std::end(input), adjusted->data()));
+  EXPECT_TRUE(std::equal(std::begin(input), std::end(input), adjusted->data()));
   image.SetEncodedData(std::move(adjusted));
-  CHECK(!remote_desktop::PrepareVaH264Keyframe(image));  // Already has room.
+  EXPECT_TRUE(
+      !remote_desktop::PrepareVaH264Keyframe(image));  // Already has room.
   input[17] = 0xdc;
   input[7] = 31;  // Level 3.1 cannot allocate a third 1080p picture.
-  image.SetEncodedData(webrtc::EncodedImageBuffer::Create(input, sizeof(input)));
-  CHECK(!remote_desktop::PrepareVaH264Keyframe(image));
+  image.SetEncodedData(
+      webrtc::EncodedImageBuffer::Create(input, sizeof(input)));
+  EXPECT_TRUE(!remote_desktop::PrepareVaH264Keyframe(image));
 }
 #endif
 
@@ -120,11 +134,11 @@ class SkipProbe final : public remoting::WebrtcVideoEncoder {
               const FrameParams& params,
               EncodeCallback done) override {
     ++count_;
-    CHECK_EQ(frame->data()[0], count_);
-    CHECK(params.key_frame);
+    EXPECT_EQ(frame->data()[0], count_);
+    EXPECT_TRUE(params.key_frame);
     if (count_ > 1 && (always_ || count_ % 2 == 0)) {
-      CHECK(frame->updated_region().Equals(webrtc::DesktopRegion(
-          webrtc::DesktopRect::MakeSize(frame->size()))));
+      EXPECT_TRUE(frame->updated_region().Equals(
+          webrtc::DesktopRegion(webrtc::DesktopRect::MakeSize(frame->size()))));
     }
     if (always_ || count_ % 2 != 0) {
       std::move(done).Run(EncodeResult::SUCCEEDED, nullptr);
@@ -168,19 +182,19 @@ void CheckKeyDrops(bool always) {
             [](int i, bool always, bool* completed, base::OnceClosure quit,
                Encoder::EncodeResult result,
                std::unique_ptr<Encoder::EncodedFrame> packet) {
-              CHECK(result == Encoder::EncodeResult::SUCCEEDED);
+              EXPECT_TRUE(result == Encoder::EncodeResult::SUCCEEDED);
               if (always ? i == 5 : i % 2 == 0) {
-                CHECK(packet && packet->key_frame && packet->data);
-                CHECK_EQ(packet->data->size() > 1, always);
+                ASSERT_TRUE(packet && packet->key_frame && packet->data);
+                EXPECT_EQ(packet->data->size() > 1, always);
               } else {
-                CHECK(!packet);
+                EXPECT_TRUE(!packet);
               }
               *completed = true;
               std::move(quit).Run();
             },
             i, always, &completed, loop.QuitClosure()));
     loop.Run();
-    CHECK(completed);
+    EXPECT_TRUE(completed);
   }
   std::puts("PASS H264 skipped IDR retry and bounded fallback");
 }
@@ -204,7 +218,7 @@ class RetryProbe final : public remoting::WebrtcVideoEncoder {
               EncodeCallback done) override {
     int call = primary_ ? ++state_->primary_calls : ++state_->secondary_calls;
     if (call == 2) {
-      CHECK(!params.key_frame);
+      EXPECT_TRUE(!params.key_frame);
       if (stall_) {
         state_->delayed = std::move(done);
         return;
@@ -212,13 +226,13 @@ class RetryProbe final : public remoting::WebrtcVideoEncoder {
       std::move(done).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
       return;
     }
-    CHECK_EQ(call, 1);
-    CHECK(params.key_frame);
+    EXPECT_EQ(call, 1);
+    EXPECT_TRUE(params.key_frame);
     if (!primary_) {
-      CHECK(params.clear_active_map);
-      CHECK(frame->updated_region().Equals(webrtc::DesktopRegion(
-          webrtc::DesktopRect::MakeSize(frame->size()))));
-      CHECK_EQ(frame->data()[0], 2);
+      EXPECT_TRUE(params.clear_active_map);
+      EXPECT_TRUE(frame->updated_region().Equals(
+          webrtc::DesktopRegion(webrtc::DesktopRect::MakeSize(frame->size()))));
+      EXPECT_EQ(frame->data()[0], 2);
       if (state_->delayed) {
         // Arrives after the timeout, while the retry is in flight.
         std::move(state_->delayed).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
@@ -246,7 +260,7 @@ void CheckEncoderRetry(bool stall) {
       std::make_unique<RetryProbe>(state, true, stall),
       base::BindOnce(
           [](std::shared_ptr<RetryState> state) -> std::unique_ptr<Encoder> {
-            CHECK_EQ(state->primary_calls, 2);
+            EXPECT_EQ(state->primary_calls, 2);
             return std::make_unique<RetryProbe>(state, false, false);
           },
           state));
@@ -271,23 +285,24 @@ void CheckEncoderRetry(bool stall) {
             [](std::shared_ptr<RetryState> state, base::OnceClosure quit,
                Encoder::EncodeResult result,
                std::unique_ptr<Encoder::EncodedFrame> packet) {
-              CHECK(result == Encoder::EncodeResult::SUCCEEDED);
-              CHECK(packet && packet->key_frame && packet->data);
-              CHECK_EQ(packet->codec, webrtc::kVideoCodecH264);
+              EXPECT_TRUE(result == Encoder::EncodeResult::SUCCEEDED);
+              ASSERT_TRUE(packet && packet->key_frame && packet->data);
+              EXPECT_EQ(packet->codec, webrtc::kVideoCodecH264);
               ++state->completions;
               if (state->completions == 3)
-                CHECK_GT(packet->data->size(), 1u);
+                EXPECT_GT(packet->data->size(), 1u);
               std::move(quit).Run();
             },
             state, loop.QuitClosure()));
     loop.Run();
-    CHECK_EQ(state->completions, i);
+    EXPECT_EQ(state->completions, i);
   }
-  CHECK_EQ(state->primary_calls, 2);
-  CHECK_EQ(state->secondary_calls, 2);
+  EXPECT_EQ(state->primary_calls, 2);
+  EXPECT_EQ(state->secondary_calls, 2);
   if (stall) {
-    std::printf("PASS H264 timeout and late callback, native retry, "
-                "software keyframe\n");
+    std::printf(
+        "PASS H264 timeout and late callback, native retry, "
+        "software keyframe\n");
   } else {
     std::printf("PASS H264 encoder error, native retry, software keyframe\n");
   }
@@ -304,7 +319,7 @@ class Encoded final : public webrtc::EncodedImageCallback {
     return Result(Result::OK);
   }
   void OnFrameDropped(uint32_t, int, bool) override {
-    CHECK(false) << "Unexpected dropped frame";
+    EXPECT_TRUE(false) << "Unexpected dropped frame";
   }
   webrtc::EncodedImage image;
   webrtc::VideoCodecType codec = webrtc::kVideoCodecGeneric;
@@ -315,17 +330,18 @@ class Pixels final : public webrtc::DecodedImageCallback {
  public:
   int32_t Decoded(webrtc::VideoFrame& frame) override {
     auto pixels = frame.video_frame_buffer()->ToI420();
-    CHECK(pixels && pixels->width() == kWidth && pixels->height() == kHeight);
+    EXPECT_TRUE(pixels && pixels->width() == kWidth &&
+                pixels->height() == kHeight);
     if (odd_capture) {
       // SAFETY: Both coordinates are within the checked decoded picture.
-      CHECK_GT(
+      EXPECT_GT(
           UNSAFE_BUFFERS(
               pixels->DataY()[(kHeight - 1) * pixels->StrideY() + kWidth - 1]),
           205);
     }
     if (check_rtp) {
-      CHECK_GT(frame.rtp_timestamp(), last_rtp);
-      CHECK_EQ(frame.rtp_timestamp() % 3000, 0u);
+      EXPECT_GT(frame.rtp_timestamp(), last_rtp);
+      EXPECT_EQ(frame.rtp_timestamp() % 3000, 0u);
       last_rtp = frame.rtp_timestamp();
       const int offset = (kHeight / 4) * pixels->StrideU() + kWidth / 4;
       // SAFETY: the center lies within the chroma planes of this 1280x720
@@ -336,8 +352,8 @@ class Pixels final : public webrtc::DecodedImageCallback {
       if ((last_rtp / 3000) % 2 == 0) {
         std::swap(u, v);
       }
-      CHECK_LT(u, 125);
-      CHECK_GT(v, 190);
+      EXPECT_LT(u, 125);
+      EXPECT_GT(v, 190);
     }
     CheckRow(pixels->DataY());
     return 0;
@@ -350,8 +366,8 @@ class Pixels final : public webrtc::DecodedImageCallback {
       std::swap(left, right);
     }
     std::printf("decoded=%d dark=%d light=%d\n", count + 1, left, right);
-    CHECK_LT(left, 45);
-    CHECK_GT(right, 210);
+    EXPECT_LT(left, 45);
+    EXPECT_GT(right, 210);
     ++count;
   }
   int count = 0;
@@ -368,19 +384,24 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
                 std::optional<unsigned> lose_after = {},
                 bool odd_capture = false) {
   const bool av1 = format.name == "AV1";
-  const auto codec = av1 ? webrtc::kVideoCodecAV1 : webrtc::kVideoCodecH264;
+  const auto codec = webrtc::PayloadStringToCodecType(format.name);
+  EXPECT_TRUE(viewer || av1 || codec == webrtc::kVideoCodecH264);
   auto env = webrtc::CreateEnvironment();
   auto encoder = factory.Create(env, format);
-  CHECK(encoder);
+  ASSERT_TRUE(encoder);
   webrtc::VideoCodec config;
   config.codecType = codec;
   config.width = kWidth - odd_capture;
   config.height = kHeight - odd_capture;
   config.maxFramerate = 30;
   config.numberOfSimulcastStreams = 1;
-  CHECK_EQ(encoder->InitEncode(
-               &config, {webrtc::VideoEncoder::Capabilities(false), 2, 1200}),
-           0);
+  if (codec == webrtc::kVideoCodecVP9) {
+    config.VP9()->numberOfSpatialLayers = 1;
+    config.VP9()->numberOfTemporalLayers = 1;
+  }
+  EXPECT_EQ(encoder->InitEncode(
+                &config, {webrtc::VideoEncoder::Capabilities(false), 2, 1200}),
+            0);
   webrtc::VideoEncoder::RateControlParameters rates;
   rates.bitrate.SetBitrate(0, 0, 3000000);
   rates.framerate_fps = 30;
@@ -399,26 +420,26 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
     webrtc::VideoDecoder::Settings settings;
     settings.set_codec_type(codec);
     settings.set_number_of_cores(2);
-    CHECK(decoder && decoder->Configure(settings));
+    EXPECT_TRUE(decoder && decoder->Configure(settings));
     decoder->RegisterDecodeCompleteCallback(&pixels);
   } else {
-    CHECK_EQ(WelsCreateDecoder(&h264), 0L);
+    EXPECT_EQ(WelsCreateDecoder(&h264), 0L);
     int decoder_threads = 0;
-    CHECK_EQ(h264->SetOption(DECODER_OPTION_NUM_OF_THREADS, &decoder_threads),
-             0L);
+    EXPECT_EQ(h264->SetOption(DECODER_OPTION_NUM_OF_THREADS, &decoder_threads),
+              0L);
     SDecodingParam settings{};
     settings.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
-    CHECK_EQ(h264->Initialize(&settings), 0L);
+    EXPECT_EQ(h264->Initialize(&settings), 0L);
   }
   auto check_h264_picture = [&](const SBufferInfo& image, const uint8_t* row) {
     if (!image.iBufferStatus) {
       return;
     }
-    CHECK(row);
-    CHECK_EQ(image.UsrData.sSystemBuffer.iWidth, kWidth);
-    CHECK_EQ(image.UsrData.sSystemBuffer.iHeight, kHeight);
-    CHECK_EQ(image.uiOutYuvTimeStamp,
-             static_cast<uint64_t>(pixels.count + 1) * 3000);
+    EXPECT_TRUE(row);
+    EXPECT_EQ(image.UsrData.sSystemBuffer.iWidth, kWidth);
+    EXPECT_EQ(image.UsrData.sSystemBuffer.iHeight, kHeight);
+    EXPECT_EQ(image.uiOutYuvTimeStamp,
+              static_cast<uint64_t>(pixels.count + 1) * 3000);
     pixels.CheckRow(row);
   };
   bool request_key = false;
@@ -489,56 +510,56 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
     out.quit = loop.QuitClosure();
     base::OneShotTimer timeout;
     timeout.Start(FROM_HERE, base::Seconds(10), loop.QuitClosure());
-    CHECK_EQ(encoder->Encode(frame, &types), 0);
+    EXPECT_EQ(encoder->Encode(frame, &types), 0);
     loop.Run();
     std::printf("packet codec=%s rtp=%u bytes=%zu\n", format.name.c_str(),
                 out.image.RtpTimestamp(), out.image.size());
-    CHECK_EQ(out.image.RtpTimestamp(), frame.rtp_timestamp());
-    CHECK(out.codec == codec && out.image.size() &&
-          (!key || out.image.IsKey()));
+    EXPECT_EQ(out.image.RtpTimestamp(), frame.rtp_timestamp());
+    EXPECT_TRUE(out.codec == codec && out.image.size() &&
+                (!key || out.image.IsKey()));
     if (viewer) {
       if (av1) {
         remote_desktop::test::RoundTripAv1Payload(out.image);
 #if BUILDFLAG(IS_MAC)
         if (key) {
           auto desc = remote_desktop::MacVTDecodeSession::Av1Format(out.image);
-          CHECK(desc);
+          EXPECT_TRUE(desc);
           const auto size = CMVideoFormatDescriptionGetDimensions(desc.get());
-          CHECK_EQ(size.width, kWidth);
-          CHECK_EQ(size.height, kHeight);
-          CHECK_EQ(CMFormatDescriptionGetMediaSubType(desc.get()),
-                   kCMVideoCodecType_AV1);
+          EXPECT_EQ(size.width, kWidth);
+          EXPECT_EQ(size.height, kHeight);
+          EXPECT_EQ(CMFormatDescriptionGetMediaSubType(desc.get()),
+                    kCMVideoCodecType_AV1);
         }
 #endif
       }
       const int before = pixels.count;
       int result = decoder->Decode(out.image, 0);
       if (result < 0) {
-        CHECK(expect_hardware && lose_after &&
-              *lose_after == static_cast<unsigned>(i) &&
-              out.image.FrameType() ==
-                  webrtc::VideoFrameType::kVideoFrameDelta);
-        CHECK_EQ(pixels.count, before);
+        EXPECT_TRUE(expect_hardware && lose_after &&
+                    *lose_after == static_cast<unsigned>(i) &&
+                    out.image.FrameType() ==
+                        webrtc::VideoFrameType::kVideoFrameDelta);
+        EXPECT_EQ(pixels.count, before);
         ++lost;
         request_key = true;
       } else {
-        CHECK_EQ(pixels.count, before + 1);
-        CHECK_EQ(pixels.last_rtp, frame.rtp_timestamp());
+        EXPECT_EQ(pixels.count, before + 1);
+        EXPECT_EQ(pixels.last_rtp, frame.rtp_timestamp());
         const bool hardware = decoder->GetDecoderInfo().is_hardware_accelerated;
-        CHECK_EQ(hardware,
-                 expect_hardware &&
-                     (!lose_after || static_cast<unsigned>(i) < *lose_after));
+        EXPECT_EQ(hardware,
+                  expect_hardware &&
+                      (!lose_after || static_cast<unsigned>(i) < *lose_after));
         hardware ? ++hw : ++sw;
       }
     } else if (av1) {
-      CHECK_EQ(decoder->Decode(out.image, 0), 0);
+      EXPECT_EQ(decoder->Decode(out.image, 0), 0);
     } else {
       SBufferInfo image{};
       image.uiInBsTimeStamp = out.image.RtpTimestamp();
       uint8_t* planes[3]{};
       auto status = h264->DecodeFrameNoDelay(out.image.data(), out.image.size(),
                                              planes, &image);
-      CHECK(status == dsErrorFree);
+      EXPECT_TRUE(status == dsErrorFree);
       check_h264_picture(image, planes[0]);
     }
     saw_delta |= !out.image.IsKey();
@@ -549,32 +570,32 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
   // of input once and verify every remaining picture before closing.
   if (h264) {
     int eos = 1;
-    CHECK_EQ(h264->SetOption(DECODER_OPTION_END_OF_STREAM, &eos), 0L);
+    EXPECT_EQ(h264->SetOption(DECODER_OPTION_END_OF_STREAM, &eos), 0L);
     int remaining = 0;
-    CHECK_EQ(h264->GetOption(DECODER_OPTION_NUM_OF_FRAMES_REMAINING_IN_BUFFER,
-                             &remaining),
-             0L);
-    CHECK_GE(remaining, 0);
-    CHECK_LE(remaining, frames);
+    EXPECT_EQ(h264->GetOption(DECODER_OPTION_NUM_OF_FRAMES_REMAINING_IN_BUFFER,
+                              &remaining),
+              0L);
+    EXPECT_GE(remaining, 0);
+    EXPECT_LE(remaining, frames);
     for (int i = 0; i < remaining; ++i) {
       SBufferInfo image{};
       uint8_t* planes[3]{};
-      CHECK(h264->FlushFrame(planes, &image) == dsErrorFree);
+      EXPECT_TRUE(h264->FlushFrame(planes, &image) == dsErrorFree);
       check_h264_picture(image, planes[0]);
     }
   }
-  CHECK_EQ(pixels.count, frames - lost);
+  EXPECT_EQ(pixels.count, frames - lost);
   if (viewer) {
-    CHECK_EQ(lost, expect_hardware && lose_after &&
-                           *lose_after != static_cast<unsigned>(frames / 2)
-                       ? 1
-                       : 0);
+    EXPECT_EQ(lost, expect_hardware && lose_after &&
+                            *lose_after != static_cast<unsigned>(frames / 2)
+                        ? 1
+                        : 0);
     std::printf(
         "VERIFIED codec=%s hardware=%d software=%d key_requests=%d pixels=%d "
         "last_rtp=%u\n",
         format.name.c_str(), hw, sw, lost, pixels.count, pixels.last_rtp);
   }
-  CHECK(saw_delta);
+  EXPECT_TRUE(saw_delta);
   encoder->Release();
   if (decoder) {
     decoder->Release();
@@ -591,19 +612,71 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
   }
 }
 }  // namespace
-int main(int argc, char** argv) {
+TEST(HostCodecTest, FrameAndRecovery) {
   std::setbuf(stdout, nullptr);
   base::AtExitManager exit;
-  base::CommandLine::Init(argc, argv);
 #if BUILDFLAG(IS_LINUX)
   remote_desktop::InitializeLinuxVea();
 #endif
   base::SingleThreadTaskExecutor executor(base::MessagePumpType::DEFAULT);
   base::ThreadPoolInstance::CreateAndStartWithDefaultParams("HostCodecTest");
   {
+#if BUILDFLAG(IS_MAC)
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-early")) {
+      remote_desktop::test::CheckH264Stop(true, false, 4, 1000, false, nullptr,
+                                          0, true);
+    }
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-recheck")) {
+      for (int bytes : {35000, 26000, 21000, 15000}) {
+        remote_desktop::test::CheckH264Stop(true, false, 4, 1000, false,
+                                            nullptr, bytes);
+      }
+    }
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-series")) {
+      remote_desktop::test::CheckH264StopSeries();
+    }
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-jitter")) {
+      using remote_desktop::test::CheckH264StopSeries;
+      using remote_desktop::test::StopCadence;
+      CheckH264StopSeries(StopCadence::kSparse);
+      CheckH264StopSeries(StopCadence::kNextFrame);
+    }
+    const bool probe_tail = base::CommandLine::ForCurrentProcess()->HasSwitch(
+        "check-h264-stop-tail");
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-origin")) {
+      for (int quarters : {4, 2}) {
+        remote_desktop::test::CheckH264Stop(false, false, quarters, 354, true);
+        remote_desktop::test::CheckH264Stop(true, false, quarters, 354, true);
+      }
+    }
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-h264-stop-rates")) {
+      for (int kbps : {486, 600, 1000}) {
+        remote_desktop::test::CheckH264Stop(true, false, 4, kbps);
+      }
+    }
+    const bool probe_areas = base::CommandLine::ForCurrentProcess()->HasSwitch(
+        "check-h264-stop-areas");
+    if (probe_tail || probe_areas ||
+        base::CommandLine::ForCurrentProcess()->HasSwitch("check-h264-stop")) {
+      for (int quarters : {4, 2, 1}) {
+        remote_desktop::test::CheckH264Stop(false, probe_tail, quarters);
+        remote_desktop::test::CheckH264Stop(true, probe_tail, quarters);
+        if (!probe_areas) {
+          break;
+        }
+      }
+    }
+#endif
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("check-vea-rates"))
       remote_desktop::test::CheckVeaRates();
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch("check-encoder-retry")) {
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+            "check-encoder-retry")) {
       CheckKeyDrops(false);
       CheckKeyDrops(true);
       CheckEncoderRetry(false);
@@ -611,12 +684,27 @@ int main(int argc, char** argv) {
     }
     remoting::protocol::WebrtcVideoEncoderFactory factory;
     auto formats = factory.GetSupportedFormats();
-    CHECK(formats.size() >= 2 && formats[0].name == "AV1" &&
-          formats[1].name == "H264");
+    ASSERT_TRUE(formats.size() >= 2 && formats[0].name == "AV1" &&
+                formats[1].name == "H264");
     const int frames =
         base::CommandLine::ForCurrentProcess()->HasSwitch("continuous") ? 90
                                                                         : 4;
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch("viewer-decoder")) {
+#if BUILDFLAG(IS_MAC)
+    auto create = remote_desktop::WithMacVideoDecoders;
+#else
+    auto create = remote_desktop::WithLinuxVideoDecoders;
+#endif
+    if (base::CommandLine::ForCurrentProcess()->HasSwitch("check-vpx")) {
+      auto viewer = create(webrtc::CreateBuiltinVideoDecoderFactory(), {});
+      const auto supported = viewer->GetSupportedFormats();
+      for (const char* name : {"VP8", "VP9"}) {
+        const webrtc::SdpVideoFormat format(name);
+        EXPECT_TRUE(format.IsCodecInList(formats));
+        EXPECT_TRUE(format.IsCodecInList(supported));
+        CheckCodec(factory, format, frames, viewer.get());
+      }
+    } else if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+                   "viewer-decoder")) {
       // The Linux VA encoder inserts an IDR at frame 31. Pick frame 30
       // for the delta-loss case so it really exercises a keyframe request.
 #if BUILDFLAG(IS_LINUX)
@@ -629,28 +717,24 @@ int main(int argc, char** argv) {
       for (auto fault : {std::optional<unsigned>{}, std::optional<unsigned>{0},
                          std::optional<unsigned>{before_delta},
                          std::optional<unsigned>{45}}) {
-#if BUILDFLAG(IS_MAC)
-        auto create = remote_desktop::WithMacVideoDecoders;
-#else
-        auto create = remote_desktop::WithLinuxVideoDecoders;
-#endif
         auto viewer = create(webrtc::CreateBuiltinVideoDecoderFactory(), fault);
         const auto supported = viewer->GetSupportedFormats();
 #if BUILDFLAG(IS_MAC)
         if (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
                 "viewer-video-codec") == "h264") {
-          CHECK_EQ(supported.size(), 1u);
-          CHECK(formats[1].IsSameCodec(supported.front()));
-          CHECK(!viewer->Create(webrtc::CreateEnvironment(), formats[0]));
+          ASSERT_EQ(supported.size(), 1u);
+          EXPECT_TRUE(formats[1].IsSameCodec(supported.front()));
+          EXPECT_TRUE(!viewer->Create(webrtc::CreateEnvironment(), formats[0]));
           CheckCodec(factory, formats[1], 90, viewer.get(),
                      VTIsHardwareDecodeSupported(kCMVideoCodecType_H264));
           break;
         }
 #endif
-        CHECK(formats[0].IsCodecInList(supported));
+        EXPECT_TRUE(formats[0].IsCodecInList(supported));
 #if BUILDFLAG(IS_LINUX)
-        if (base::CommandLine::ForCurrentProcess()->HasSwitch("expect-no-h264")) {
-          CHECK(!formats[1].IsCodecInList(supported));
+        if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+                "expect-no-h264")) {
+          EXPECT_TRUE(!formats[1].IsCodecInList(supported));
           CheckCodec(factory, formats[0], 90, viewer.get());
           break;
         }
@@ -663,9 +747,10 @@ int main(int argc, char** argv) {
             base::CommandLine::ForCurrentProcess()->HasSwitch(
                 "expect-h264-hardware");
 #endif
-        CHECK(supported.size() >= 2);
-        CHECK(formats[prefer_h264 ? 1 : 0].IsSameCodec(supported.front()));
-        CHECK(formats[prefer_h264 ? 0 : 1].IsSameCodec(supported[1]));
+        ASSERT_TRUE(supported.size() >= 2);
+        EXPECT_TRUE(
+            formats[prefer_h264 ? 1 : 0].IsSameCodec(supported.front()));
+        EXPECT_TRUE(formats[prefer_h264 ? 0 : 1].IsSameCodec(supported[1]));
         for (size_t idx : {0u, 1u}) {
 #if BUILDFLAG(IS_MAC)
           bool hw = VTIsHardwareDecodeSupported(
@@ -695,5 +780,14 @@ int main(int argc, char** argv) {
     base::RunLoop().RunUntilIdle();
   }
   base::ThreadPoolInstance::Get()->Shutdown();
-  return 0;
+  return;
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  const int result = RUN_ALL_TESTS();
+  return result == 0 && testing::UnitTest::GetInstance()->skipped_test_count()
+             ? 2
+             : result;
 }

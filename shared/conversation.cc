@@ -1,3 +1,4 @@
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/shared/conversation.h"
 
 #include <algorithm>
@@ -156,6 +157,7 @@ bool Conversation::Send(std::string text) {
 void Conversation::Incoming(uint64_t id, std::string text) {
   base::AutoLock guard(lock_);
   ++view_.notices;
+  if (prefs::Session()[prefs::kChat]) ++view_.reveals;
   Append({Kind::kIncoming, id, std::move(text), {}});
 }
 void Conversation::Delivered(uint64_t id) {
@@ -193,6 +195,7 @@ uint64_t Conversation::StartFile(bool sender,
   view_.can_cancel = !!cancel_;
   if (!sender) {
     ++view_.notices;
+    ++view_.reveals;
   }
   Append({Kind::kFile, view_.file_id, std::move(name),
           sender ? Id::kChoosingFile : Id::kAwaitingAcceptance, sender, size});

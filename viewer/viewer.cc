@@ -2,6 +2,7 @@
 #include "remote_desktop/viewer/viewer.h"
 
 #include "base/command_line.h"
+#include "remote_desktop/app/settings/preferences.h"
 #include "base/functional/bind.h"
 #include "base/memory_coordinator/dummy_memory_consumer_registry.h"
 #include "base/run_loop.h"
@@ -21,6 +22,7 @@
 #include "services/network/transitional_url_loader_factory_owner.h"
 
 int remote_desktop::RunViewer(std::string invitation) {
+  prefs::InitializeSession(false);
   diagnostics::Begin(false);
   invitation = NormalizeSupportCode(invitation);
   const bool by_code = IsSupportCode(invitation);

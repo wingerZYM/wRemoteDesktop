@@ -1,5 +1,8 @@
 source_set("l10n") {
   sources = [
+    "../settings/editor.h",
+    "../settings/presentation.h",
+    "../settings/editor.cc",
     "language.cc",
     "language.h",
     "messages.inc",
@@ -8,11 +11,12 @@ source_set("l10n") {
     "../support/ui.h",
   ]
   configs += [ "//remote_desktop:product_version" ]
-  public_deps = [ "//remote_desktop/shared:diagnostics" ]
+  public_deps = [ "//remote_desktop/shared:diagnostics", "//remote_desktop/app/settings" ]
   deps = [ "//base", "//remote_desktop/app/support:notices" ]
   if (is_linux) {
     sources += [
       "../linux/launcher_style.h",
+      "../settings/gtk_settings.cc",
       "gtk_language.cc",
       "gtk_language.h",
       "../support/gtk_ui.cc",
@@ -21,6 +25,7 @@ source_set("l10n") {
   }
   if (is_mac) {
     sources += [
+      "../settings/mac_settings.mm",
       "mac_language.h",
       "mac_language.mm",
       "../support/mac_ui.mm",
@@ -31,7 +36,7 @@ source_set("l10n") {
     ]
   }
   if (is_win) {
-    sources += [ "../support/win_ui.cc", "../../shared/win/resource_ids.h" ]
+    sources += [ "../settings/win_settings.cc", "../support/win_ui.cc", "../../shared/win/resource_ids.h" ]
     libs = [ "comctl32.lib", "ole32.lib", "shell32.lib", "user32.lib", "gdi32.lib" ]
   }
 }

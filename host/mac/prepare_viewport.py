@@ -108,6 +108,9 @@ cc = replace(cc, "  current_frame_stats_->capturer_id = frame->capturer_id();", 
   const bool measure = remote_desktop::measure_video_work.load();
   // Count source damage before scaling, forced refreshes and WebRTC drops.
   if (measure) {
+    remote_desktop::diagnostics::SourceCapture(
+        current_frame_stats_->capture_ended_time.since_origin().InMilliseconds(),
+        !frame->updated_region().is_empty());
     if (frame->updated_region().is_empty()) {
       ++remote_desktop::video_work.quiet_tail;
     } else {
@@ -140,6 +143,12 @@ cc = replace(cc, "  current_frame_stats_->capturer_id = frame->capturer_id();", 
       next_viewport_sample_ = scaled + base::Seconds(1);
     }
   }""")
+for marker in ("  if (!frame || frame->size().is_empty()) {",
+               "void MacViewportStream::Core::Pause(bool pause) {",
+               "void MacViewportStream::Core::SelectSource(webrtc::ScreenId id) {"):
+    indent = "    " if marker.startswith("  if") else "  "
+    cc = replace(cc, marker, marker + "\n" + indent +
+                 "remote_desktop::diagnostics::ResetSourceTiming();")
 cc = replace(cc, "  video_track_source_->SendCapturedFrame(std::move(desktop_frame),", """  const auto request = capture_viewport->data.load();
   if (!request.valid()) {
     last_cap_ = 0;

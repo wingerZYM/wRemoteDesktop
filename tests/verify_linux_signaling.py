@@ -19,7 +19,7 @@ from verify_product_version import product_version
 
 
 @contextmanager
-def running(command, *, env=None, stderr=None):
+def running(command, *, env=None, stderr=None, expected_version=None):
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, env=env, stderr=stderr)
     try:
         with selectors.DefaultSelector() as poll:
@@ -29,7 +29,8 @@ def running(command, *, env=None, stderr=None):
             ready = proc.stdout.readline().split()
             if ready[:2] != [b"READY", b"TCP"]:
                 raise RuntimeError("Unexpected startup response")
-            assert ready[-2:] == [b"wRDSignaling", product_version().encode("ascii")]
+            version = expected_version or product_version()
+            assert ready[-2:] == [b"wRDSignaling", version.encode("ascii")]
         yield int(ready[2].rstrip(b"."))
     finally:
         proc.terminate()

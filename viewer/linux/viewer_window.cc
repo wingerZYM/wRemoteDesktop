@@ -25,6 +25,7 @@
 #include "viewer_client.h"
 
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/settings/editor.h"
 
 namespace loc = remote_desktop::l10n;
 using loc::Id;
@@ -71,6 +72,7 @@ class Window final : public ViewerWindow {
     gtk_window_set_title(GTK_WINDOW(window_.get()), loc::WindowTitle(Id::kDesktopTitle).c_str());
     gtk_window_set_default_size(GTK_WINDOW(window_.get()), 960, 540);
     client_ = client;
+    prefs::SetActions([this] { return prefs::Screens(client_.get()); });
     // Keep one input/focus widget when resizing switches the visible renderer.
     drawing_ = gtk_event_box_new();
     gtk_event_box_set_visible_window(GTK_EVENT_BOX(drawing_.get()), FALSE);
@@ -193,6 +195,7 @@ class Window final : public ViewerWindow {
   }
   void Detach() override {
     input_.Release(client_ ? client_->input() : nullptr);
+    prefs::SetActions({});
     client_ = nullptr;
   }
   void OnDisplayChanged() override {

@@ -5,6 +5,7 @@
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
+#include "remote_desktop/app/settings/preferences.h"
 #include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
@@ -165,6 +166,7 @@ class Session final : public extensions::NativeMessageHost::Client {
 };
 }  // namespace
 int RunHost() {
+  prefs::InitializeSession(true);
   diagnostics::Begin(true);
   base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry> memory;
   remoting::HostSettings::Initialize();

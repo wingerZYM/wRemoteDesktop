@@ -748,6 +748,12 @@ void ShowGtkWindow(GtkWindow* owner, Page page) {
 }
 
 void AppendGtkMenu(GtkMenuShell* menu, GtkWindow* owner) {
+  auto* preferences = gtk_menu_item_new_with_label(Tr(Id::kPreferences));
+  gtk_menu_shell_append(menu, preferences);
+  g_signal_connect_swapped(preferences, "activate", G_CALLBACK(ShowGtkSettings), owner);
+  l10n::WatchGtkLanguage(preferences, [preferences] {
+    gtk_menu_item_set_label(GTK_MENU_ITEM(preferences), Tr(Id::kPreferences));
+  });
   for (auto [command, label] :
        {std::pair{Command::kConnection, Id::kConnectionInfo},
         {Command::kDiagnostics, Id::kExportDiagnostics},

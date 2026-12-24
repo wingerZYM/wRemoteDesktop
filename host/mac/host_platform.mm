@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Security/AuthSession.h>
 
+#include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/host/host.h"
 #include "remote_desktop/host/system_audio.h"
 #include "remote_desktop/host/session_files.h"
@@ -172,6 +173,7 @@ std::unique_ptr<remoting::It2MeHostFactory> CreateHostFactory() {
 using Consent = remoting::It2MeConfirmationDialog;
 @interface WRDSharePrompt : NSObject
 - (void)showWithCallback:(Consent::ResultCallback)callback;
+- (int)reminderChoice;
 - (void)dismiss;
 @end
 
@@ -189,6 +191,9 @@ using Consent = remoting::It2MeConfirmationDialog;
     [NSApp activate];
   else
     [NSApp activateIgnoringOtherApps:YES];
+}
+- (int)reminderChoice {
+  return static_cast<int>([(NSPopUpButton*)_alert.accessoryView indexOfSelectedItem]);
 }
 - (void)accept:(id)sender {
   if (_callback)
@@ -243,6 +248,8 @@ class MacShareDialog final : public remote_desktop::ConsentDialog {
       Complete(Status::kNoDesktop);
     else if (!remote_desktop::HasScreenPermission() || !remote_desktop::HasInputPermission())
       Complete(Status::kPermissionsRequired);
+    else if (!remote_desktop::prefs::ApproveSharing([prompt_ reminderChoice]))
+      Complete(Status::kDialogFailed);
     else
       Complete(Status::kAccepted);
   }

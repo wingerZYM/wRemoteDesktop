@@ -1,4 +1,6 @@
 #import <AppKit/AppKit.h>
+
+#include "testing/gtest/include/gtest/gtest.h"
 #include <signal.h>
 #include <unistd.h>
 
@@ -57,6 +59,11 @@ int SimulateSession() {
     std::puts("CONNECTED\nFIRST_FRAME 640x480");
   } else if (invitation == "666666666666") {
     std::puts("CONNECTED\nFIRST_FRAME 1280x720");
+  } else if (invitation == "999999999999") {
+    // Replay a Host stop after the first frame, without a local disconnect.
+    std::puts("CONSENT_ACCEPTED\nCONNECTED\nFIRST_FRAME 1280x720\n"
+              "CONNECTION_FAILED");
+    return 0;
   } else if (invitation == "555555555555") {
     std::puts("CONSENT_DECLINED");
     return 1;
@@ -88,7 +95,7 @@ void Require(bool condition, NSString* message) {
 void Exercise(NSString* code,
               NSString* expected,
               bool connected,
-              bool failure,
+              bool wait_for_exit,
               bool real,
               NSWindow* reconnect_window = nil) {
   __block NSTextField* field = nil;
@@ -164,7 +171,7 @@ void Exercise(NSString* code,
       Require(![status.stringValue isEqual:@(Tr(Id::kAwaitingConsent))],
               @"accepted progress after the startup deadline");
     }
-    if (!stopping && !failure) {
+    if (!stopping && !wait_for_exit) {
       bool frame = [expected isEqual:@"FIRST_FRAME"];
       if (frame ? ![status.stringValue hasPrefix:@(loc::Message(Id::kFirstFrame).Render().c_str())]
                 : ![status.stringValue isEqual:expected]) {
@@ -194,8 +201,8 @@ void Exercise(NSString* code,
       return;
     }
     NSString* result =
-        failure ? expected
-                 : (connected ? @(Tr(Id::kDisconnected)) : @(Tr(Id::kCanceled)));
+        wait_for_exit ? expected
+                      : (connected ? @(Tr(Id::kDisconnected)) : @(Tr(Id::kCanceled)));
     Require(button.enabled == !connected && [status.stringValue isEqual:result],
             [NSString stringWithFormat:@"expected %@, got %@ (button enabled %d)",
                                        result, status.stringValue, button.enabled]);
@@ -207,8 +214,13 @@ void Exercise(NSString* code,
     [timer invalidate];
     Report(@"PASS", expected, result);
     Require([field.stringValue isEqual:(connected ? @"" : code)], @"invitation after the session");
-    if (!real && !reconnect_window && [expected isEqual:@"FIRST_FRAME"]) {
-      Exercise(@"666666666666", expected, true, false, false, field.window);
+    if (!real && [expected isEqual:@"FIRST_FRAME"]) {
+      if (!reconnect_window) {
+        Exercise(@"666666666666", expected, true, false, false, field.window);
+      } else {
+        Exercise(@"999999999999", @(Tr(Id::kSessionEnded)), true, true, false,
+                 field.window);
+      }
       return;
     }
     [NSApp terminate:nil];
@@ -218,7 +230,13 @@ void Exercise(NSString* code,
 
 }  // namespace
 
-int main(int argc, char** argv) {
+void CheckMacFixture();
+
+TEST(MacDesktopTest, ViewerDisconnect) {
+  CheckMacFixture();
+}
+
+int RunMacFixture(int argc, char** argv) {
   @autoreleasepool {
     if ([NSProcessInfo.processInfo.arguments
             containsObject:@"--desktop-session"]) {

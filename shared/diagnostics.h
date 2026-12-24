@@ -9,6 +9,7 @@
 
 #include "base/files/file_path.h"
 #include "base/time/time.h"
+#include "remote_desktop/shared/h264_observation.h"
 #include "remote_desktop/shared/video_sample.h"
 
 namespace remote_desktop {
@@ -83,9 +84,17 @@ void EncodedFrame(size_t bytes,
                   bool stream_changed = false);
 void EncoderRequest(int bps);
 EncodedTotals ReadEncodedTotals();
+// Capture completion times before viewport transforms or forced refreshes.
+// Only timing is retained. No screen identifiers or damage rectangles.
+void SourceCapture(int64_t capture_ms, bool changed);
+void ResetSourceTiming();
+// Monotonic timestamps for the one-shot Host request, before encoding.
+void H264StopInput(int64_t arm_ms, int64_t input_ms);
 // Returns a local, allowlisted replay record. Empty on a stale sample.
 std::string RecordVideoInterval(const VideoReading& reading,
-                                const std::optional<VideoInterval>& interval);
+                                const std::optional<VideoInterval>& interval,
+                                base::TimeTicks sampler_start,
+                                const H264Observation::Sample& shadow = {});
 void DeviceFeedback(const VideoFeedback& feedback, const VideoTuning& tuning,
                     std::string_view reason, const HostLoad& load);
 void ClearAdaptation();

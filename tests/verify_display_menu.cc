@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include "base/at_exit.h"
 #include "base/check.h"
@@ -27,38 +28,38 @@ namespace {
 #if BUILDFLAG(IS_WIN)
 void ChooseOtherDisplay() {
   HWND window = FindWindowW(L"ChromiumRemoteDesktopViewer", nullptr);
-  CHECK(window);
+  EXPECT_TRUE(window);
   HMENU menu = GetSubMenu(GetMenu(window), 0);
   wchar_t text[64]{};
   auto bar = GetMenu(window);
   remote_desktop::QualityMenu quality;
   const int initial = GetMenuItemCount(bar);
   quality.Refresh(window, false);
-  CHECK(GetMenuItemCount(bar) == initial);
+  EXPECT_TRUE(GetMenuItemCount(bar) == initial);
   quality.Refresh(window, true);
-  CHECK(GetMenuItemCount(bar) == initial + 1);
+  EXPECT_TRUE(GetMenuItemCount(bar) == initial + 1);
   auto modes = GetSubMenu(bar, 2);
-  CHECK(modes && GetMenuItemCount(modes) == 4);
+  EXPECT_TRUE(modes && GetMenuItemCount(modes) == 4);
   for (UINT i = 0; i < 4; ++i) {
-    CHECK(quality.Handle(GetMenuItemID(modes, i)));
-    CHECK(static_cast<UINT>(quality.selected()) == i);
-    CHECK(GetMenuState(modes, i, MF_BYPOSITION) & MF_CHECKED);
+    EXPECT_TRUE(quality.Handle(GetMenuItemID(modes, i)));
+    EXPECT_TRUE(static_cast<UINT>(quality.selected()) == i);
+    EXPECT_TRUE(GetMenuState(modes, i, MF_BYPOSITION) & MF_CHECKED);
   }
   quality.Refresh(window, true, true);
-  CHECK(quality.selected() == remote_desktop::Quality::kNative);
+  EXPECT_TRUE(quality.selected() == remote_desktop::Quality::kNative);
   quality.Refresh(window, false);
-  CHECK(GetMenuItemCount(bar) == initial);
-  CHECK(quality.selected() == remote_desktop::Quality::kAuto);
+  EXPECT_TRUE(GetMenuItemCount(bar) == initial);
+  EXPECT_TRUE(quality.selected() == remote_desktop::Quality::kAuto);
   std::puts("PASS four quality modes, language refresh and legacy menu");
   GetMenuStringW(bar, 703, text, 64, MF_BYCOMMAND);
-  CHECK(std::wstring(text) == L"640 × 480");
-  CHECK(GetMenuItemCount(menu) == 2);
-  CHECK(GetMenuState(menu, 1, MF_BYPOSITION) & MF_CHECKED);
+  EXPECT_TRUE(std::wstring(text) == L"640 × 480");
+  EXPECT_TRUE(GetMenuItemCount(menu) == 2);
+  EXPECT_TRUE(GetMenuState(menu, 1, MF_BYPOSITION) & MF_CHECKED);
   SendMessageW(window, WM_COMMAND, GetMenuItemID(menu, 0), 0);
   const int last = GetMenuItemCount(bar) - 1;
   GetMenuStringW(bar, last, text, 64, MF_BYPOSITION);
-  CHECK(std::wstring(text) ==
-        remote_desktop::l10n::Wide(remote_desktop::l10n::Id::kDisconnect));
+  EXPECT_TRUE(std::wstring(text) == remote_desktop::l10n::Wide(
+                                        remote_desktop::l10n::Id::kDisconnect));
   SendMessageW(window, WM_COMMAND, GetMenuItemID(bar, last), 0);
 }
 #else
@@ -66,7 +67,7 @@ GtkWidget* Child(GtkWidget* parent, unsigned index) {
   GList* children = gtk_container_get_children(GTK_CONTAINER(parent));
   auto* item = GTK_WIDGET(g_list_nth_data(children, index));
   g_list_free(children);
-  CHECK(item);
+  EXPECT_TRUE(item);
   return item;
 }
 
@@ -82,7 +83,7 @@ GtkMenuItem* MenuItem(GtkWidget* bar, std::string_view label) {
     }
   }
   g_list_free(entries);
-  CHECK(found);
+  EXPECT_TRUE(found);
   return found;
 }
 
@@ -97,12 +98,14 @@ void ChooseOtherDisplay() {
     }
   }
   g_list_free(windows);
-  CHECK(bar);
+  EXPECT_TRUE(bar);
   using remote_desktop::l10n::Id;
   using remote_desktop::l10n::Tr;
-  CHECK(!gtk_widget_get_sensitive(GTK_WIDGET(MenuItem(bar, "640 × 480"))));
+  EXPECT_TRUE(
+      !gtk_widget_get_sensitive(GTK_WIDGET(MenuItem(bar, "640 × 480"))));
   auto* menu = gtk_menu_item_get_submenu(MenuItem(bar, Tr(Id::kDisplay)));
-  CHECK(gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(Child(menu, 1))));
+  EXPECT_TRUE(
+      gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(Child(menu, 1))));
   gtk_menu_item_activate(GTK_MENU_ITEM(Child(menu, 0)));
   gtk_menu_item_activate(MenuItem(bar, Tr(Id::kDisconnect)));
 }
@@ -114,7 +117,7 @@ void Verify() {
       base::BindRepeating([](bool* flag) { *flag = true; }, &ended), false);
   remoting::RemotingClient client(base::DoNothing(), window.get(), nullptr,
                                   nullptr);
-  CHECK(window->Open(&client));
+  EXPECT_TRUE(window->Open(&client));
   client.SetDisplayChangedCallback(
       base::BindRepeating(&remote_desktop::ViewerWindow::OnDisplayChanged,
                           base::Unretained(window.get())));
@@ -128,40 +131,45 @@ void Verify() {
   auto& stub = static_cast<remoting::protocol::ClientStub&>(client);
   stub.SetVideoLayout(layout);
   window->Pump();
-  CHECK(client.displays().selected() == 88);
+  EXPECT_TRUE(client.displays().selected() == 88);
   auto frame = window->AllocateFrame(webrtc::DesktopSize(640, 480));
   frame->SetFrameDataToBlack();
   window->DrawFrame(std::move(frame), base::DoNothing());
   ChooseOtherDisplay();
-  CHECK(ended);
+  EXPECT_TRUE(ended);
   window->Pump();
-  CHECK(client.displays().selected() == 17 &&
-        client.displays().stream() == "17");
+  EXPECT_TRUE(client.displays().selected() == 17 &&
+              client.displays().stream() == "17");
   layout.mutable_video_track()->DeleteSubrange(0, 1);
   stub.SetVideoLayout(layout);
   window->Pump();
-  CHECK(client.displays().selected() == 88);
+  EXPECT_TRUE(client.displays().selected() == 88);
   client.SetDisplayChangedCallback({});
   window->Detach();
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+TEST(DisplayMenuTest, SelectionAndUnplug) {
   std::setbuf(stdout, nullptr);
   base::AtExitManager exit;
-  base::CommandLine::Init(argc, argv);
 #if BUILDFLAG(IS_WIN)
   // Exercise the real menu without putting a window on the user's desktop.
   auto original = GetThreadDesktop(GetCurrentThreadId());
   auto desktop = CreateDesktopW(L"wRDDisplayMenuTest", nullptr, nullptr, 0,
                                 GENERIC_ALL, nullptr);
-  CHECK(desktop && SetThreadDesktop(desktop));
+  EXPECT_TRUE(desktop && SetThreadDesktop(desktop));
 #endif
   Verify();
 #if BUILDFLAG(IS_WIN)
-  CHECK(SetThreadDesktop(original));
-  CHECK(CloseDesktop(desktop));
+  EXPECT_TRUE(SetThreadDesktop(original));
+  EXPECT_TRUE(CloseDesktop(desktop));
 #endif
   std::puts(
       "PASS native display menu, checked primary, select secondary and unplug");
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  return RUN_ALL_TESTS();
 }

@@ -21,7 +21,9 @@ Sound sharing starts off. Once a compatible Viewer connects, the Host user can s
 
 wRemoteDesktop uses a fixed video bitrate ceiling by default. WebRTC adjusts the actual sending rate to network conditions. Experimental dynamic limits, device adaptation, and the quality menu are off by default.
 
-The interface follows the system language by default. On Windows and Linux, switch between English and Simplified Chinese under **Menu → Language / 语言**. On macOS, use the application menu.
+Open **Menu → Settings / 设置…** on Windows and Linux, or press **⌘,** on macOS. Choose a language, incoming message behavior, audio playback, preferred video codec, receive limit, text clipboard direction and file transfer access. Language follows the system by default and updates on save. Other preferences apply to the next code or connection.
+
+The person sharing can choose a 15, 30 or 60 minute reminder for each request. The default is 30 minutes. At each reminder, remote input pauses. The screen may still be visible. Sharing ends after five minutes without local confirmation. You can always stop sharing earlier.
 
 The menu provides **About**, offline **Open-source licenses and notices**, live **Connection information**, and **Export diagnostics** with a preview. Diagnostics stay local until you choose to share the saved ZIP. [Menu and diagnostics guide (Chinese)](docs/support-menu.md)
 

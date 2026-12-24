@@ -17,10 +17,12 @@ def local_wrapper(source):
 header = local_wrapper(wrapper_header.read_text()).replace(
     'REMOTING_PROTOCOL_WEBRTC_VIDEO_ENCODER_WRAPPER_H_', 'WRD_CODEC_WRAPPER_H_')
 header = change(header, '  bool top_off_active_',
+                '  remote_desktop::H264Observation h264_observation_;\n'
                 '  remote_desktop::StillRefiner still_refiner_;\n'
-                '  bool external_h264_ = false;\n  remote_desktop::H264Refresh refresh_;\n'
+                '  bool external_h264_ = false;\n  std::shared_ptr<remote_desktop::H264Refresh> refresh_;\n'
                 '  bool last_unquantized_ = false;\n  bool top_off_active_')
-(dest / 'wrapper.h').write_text('#include "remote_desktop/shared/adaptive_video.h"\n' + header)
+(dest / 'wrapper.h').write_text('#include "remote_desktop/shared/adaptive_video.h"\n'
+                                  '#include "remote_desktop/shared/h264_observation.h"\n' + header)
 
 text = factory.read_text()
 start = text.index("  // This call will query")
@@ -40,7 +42,8 @@ text = change(text, text[start:end], """  std::erase_if(supported_formats_, [](c
 
 text = wrapper.read_text()
 text = change(text, 'encoder_ = WebrtcVideoEncoderGpu::CreateForH264();',
-              'encoder_ = remote_desktop::CreateDesktopH264Encoder();')
+              """refresh_ = std::make_shared<remote_desktop::H264Refresh>();
+      encoder_ = remote_desktop::CreateDesktopH264Encoder(nullptr, {}, refresh_);""")
 text = change(text, '#include "remoting/codec/webrtc_video_encoder_gpu.h"',
               '#include "remote_desktop/host/codec/encoder.h"')
 # Profile 1 requires I444. The hardware path supplies NV12 (Profile 0).
@@ -105,22 +108,35 @@ text = change(text, 'std::make_unique<WebrtcVideoEncoderAV1>()',
 # Feed an ordinary frame only when the native quantizer-driven loop is idle.
 text = change(text, "  if (desktop_frame->updated_region().is_empty() && !top_off_active_ &&",
               """  const bool changed = !desktop_frame->updated_region().is_empty();
+  ++remote_desktop::video_input_frames;
   if (changed)
     ++remote_desktop::video_motion_frames;
   const auto epoch = remote_desktop::refinement_epoch.load();
-  const bool stop_key = codec_type_ == webrtc::kVideoCodecH264 && external_h264_ &&
-      remote_desktop::TakeStopKey(encode_start.since_origin().InMilliseconds());
-  if (stop_key)
+  const auto input_ms = encode_start.since_origin().InMilliseconds();
+  const auto stop_request = codec_type_ == webrtc::kVideoCodecH264 && external_h264_
+      ? remote_desktop::TakeStopKey(input_ms) : std::nullopt;
+  if (stop_request) {
     pending_key_frame_request_ = true;
+    remote_desktop::diagnostics::H264StopInput(*stop_request, input_ms);
+  }
   const bool refresh = codec_type_ == webrtc::kVideoCodecH264 &&
-      refresh_.Capture(encode_start.since_origin().InMilliseconds(), changed,
+      refresh_->Capture(input_ms, changed,
                        pending_key_frame_request_, remote_desktop::adaptive_video_fps.load() > 0,
-                       external_h264_ && remote_desktop::allow_h264_refinement.load(), epoch, stop_key);
+                       external_h264_ && remote_desktop::allow_h264_refinement.load(), epoch, stop_request.has_value());
+  if (codec_type_ == webrtc::kVideoCodecH264 &&
+      remote_desktop::H264Observation::Enabled()) {
+    h264_observation_.Input(input_ms, changed, pending_key_frame_request_,
+        stop_request.has_value(), refresh_->replacement_input(),
+        desktop_frame->size().width(), desktop_frame->size().height(),
+        [&](int x, int y) {
+          return *desktop_frame->GetFrameDataAtPos(webrtc::DesktopVector(x, y));
+        }, refresh_->candidate().has_value());
+  }
   const bool refine = still_refiner_.ShouldSend(
-      encode_start.since_origin().InMilliseconds(), changed,
+      input_ms, changed,
       last_unquantized_ && !pending_key_frame_request_ && !top_off_active_,
       remote_desktop::allow_refinement.load(), epoch);
-  if (refine || (refresh && refresh_.refining()))
+  if (refine || (refresh && refresh_->refining()))
     ++remote_desktop::refined_frames;
   if (!changed && !refresh && !refine && !top_off_active_ &&""")
 text = change(text, "  top_off_active_ = (frame->quantizer > kMinQuantizer);",
@@ -137,6 +153,19 @@ text = change(text, "  return EncoderInfo();",
 # A budget drop did not deliver the last changed pixels. Try the latest
 # capture even if its update rectangle is empty, until one frame succeeds.
 timestamped = "NotifyFrameDropped(uint32_t rtp_timestamp)" in text
+if timestamped:
+    # Only newer wrappers extrapolate from the last input on a timer.
+    # Linux still gets periodic captures when the desktop is stationary.
+    text = change(text, "    top_off_timer_.Start(FROM_HERE, top_off_interval, this,",
+                  """#if BUILDFLAG(IS_LINUX)
+    if (codec_type_ == webrtc::kVideoCodecAV1 &&
+        remote_desktop::limit_av1_extrapolation.load())
+      top_off_interval = std::max(top_off_interval, base::Milliseconds(250));
+#endif
+    top_off_timer_.Start(FROM_HERE, top_off_interval, this,""")
+    text = change(text, "  EncodeDesktopFrame(last_capturer_fed_frame_->Share());",
+                  """  ++remote_desktop::extrapolated_frames;
+  EncodeDesktopFrame(last_capturer_fed_frame_->Share());""")
 on_skip = ("UpdateTopOffExtrapolationTimer();" if timestamped
            else "NotifyFrameDropped();")
 # The newer wrapper also needs the dropped input timestamp before encoding
@@ -148,7 +177,7 @@ text = change(text, f"""    top_off_active_ = false;
               f"""    top_off_active_ = false;
     {on_skip}
     if (codec_type_ == webrtc::kVideoCodecH264) {{
-{notify}      refresh_.Completed(false);
+{notify}      refresh_->Completed(false);
       SchedulePendingFrame();
     }} else {{
       DropPendingFrame();
@@ -164,7 +193,13 @@ text = change(text, text[start:end], """  if (codec_type_ != webrtc::kVideoCodec
   webrtc::EncodedImageCallback::Result send_result = ReturnEncodedFrame(*frame);
   if (codec_type_ == webrtc::kVideoCodecH264) {
     const bool sent = send_result.error == webrtc::EncodedImageCallback::Result::OK;
-    refresh_.Completed(sent);
+    if (remote_desktop::H264Observation::Enabled()) {
+      h264_observation_.Completed(sent, frame->key_frame, frame->quantizer,
+          frame->data->size(), send_result.frame_id,
+          remote_desktop::diagnostics::ReadEncodedTotals());
+    }
+    refresh_->Completed(sent, frame->data->size(), frame->quantizer,
+                        frame->key_frame);
     if (!sent)
       pending_key_frame_request_ = true;
     SchedulePendingFrame();

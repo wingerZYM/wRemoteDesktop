@@ -1,8 +1,9 @@
 // GN target: //remote_desktop/tests:viewer_paint_test.
 #include <array>
 #include <initializer_list>
-#include <vector>
 #include <iostream>
+#include <vector>
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include "base/command_line.h"
 #include "remote_desktop/viewer/win/d2d_renderer.h"
@@ -129,32 +130,35 @@ bool Downscale(HDC dc) {
 }
 // Requires a GPU and an interactive Windows desktop.
 bool HardwarePaint() {
-  HWND hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                              L"STATIC", L"wRD Viewer paint test",
-                              WS_POPUP | WS_VISIBLE, 10, 10, 64, 48,
-                              nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  HWND hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC",
+                              L"wRD Viewer paint test", WS_POPUP | WS_VISIBLE,
+                              10, 10, 64, 48, nullptr, nullptr,
+                              GetModuleHandleW(nullptr), nullptr);
   if (!hwnd)
     return false;
   HDC dc = GetDC(hwnd);
   // Alpha is unused. The last two pixels of each scanline are stride padding.
-  std::array<DWORD, 6 * 2> pixels = {0xff0000, 0xff0000, 0xff0000, 0xff0000, 0, 0,
-                                     0x0000ff, 0x0000ff, 0x0000ff, 0x0000ff, 0, 0};
+  std::array<DWORD, 6 * 2> pixels = {0xff0000, 0xff0000, 0xff0000, 0xff0000,
+                                     0,        0,        0x0000ff, 0x0000ff,
+                                     0x0000ff, 0x0000ff, 0,        0};
   bool ok = false;
   {
     remote_desktop::D2dRenderer renderer;
     HRESULT hr = renderer.Paint(hwnd, kLandscape, pixels.data(), 4, 2, 24, 1);
-    // Use a native-size repaint after resizing. This also reuses the uploaded bitmap.
+    // Use a native-size repaint after resizing. This also reuses the uploaded
+    // bitmap.
     RECT native{3, 4, 7, 6};
-    if (hr == S_OK && SetWindowPos(hwnd, nullptr, 0, 0, 80, 60,
-                                    SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)) {
+    if (hr == S_OK &&
+        SetWindowPos(hwnd, nullptr, 0, 0, 80, 60,
+                     SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)) {
       hr = renderer.Paint(hwnd, native, pixels.data(), 4, 2, 24, 1);
     }
-    ok = hr == S_OK && SUCCEEDED(DwmFlush()) &&
-         GetPixel(dc, 4, 4) == kRed && GetPixel(dc, 4, 5) == kBlue &&
-         GetPixel(dc, 8, 4) == RGB(0, 0, 0);
+    ok = hr == S_OK && SUCCEEDED(DwmFlush()) && GetPixel(dc, 4, 4) == kRed &&
+         GetPixel(dc, 4, 5) == kBlue && GetPixel(dc, 8, 4) == RGB(0, 0, 0);
     pixels[1] = 0x0000ff;
     hr = renderer.Paint(hwnd, native, pixels.data(), 4, 2, 24, 2);
-    ok = ok && hr == S_OK && SUCCEEDED(DwmFlush()) && GetPixel(dc, 4, 4) == kBlue;
+    ok = ok && hr == S_OK && SUCCEEDED(DwmFlush()) &&
+         GetPixel(dc, 4, 4) == kBlue;
 
     // Above the hardware texture limit, with a valid CPU buffer for GDI.
     constexpr int width = 65536;
@@ -172,16 +176,17 @@ bool HardwarePaint() {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
-  base::CommandLine::Init(argc, argv);
-  if (base::CommandLine::ForCurrentProcess()->HasSwitch("hardware"))
-    return HardwarePaint() ? 0 : 1;
+TEST(WindowsPaintTest, RendererAndGeometry) {
+  if (base::CommandLine::ForCurrentProcess()->HasSwitch("hardware")) {
+    EXPECT_TRUE(HardwarePaint());
+    return;
+  }
   HDC screen = GetDC(nullptr);
   HDC target = CreateCompatibleDC(screen);
   HBITMAP bitmap =
       CreateCompatibleBitmap(screen, kClient.right, kClient.bottom);
   if (!screen || !target || !bitmap) {
-    return 1;
+    FAIL() << "Could not initialize paint target";
   }
   HGDIOBJ previous = SelectObject(target, bitmap);
   bool ok = Sequence(screen, target, true) && Sequence(screen, target, false) &&
@@ -191,5 +196,11 @@ int main(int argc, char** argv) {
   DeleteDC(target);
   ReleaseDC(nullptr, screen);
   std::cout << (ok ? "PASS\n" : "FAIL\n");
-  return ok ? 0 : 1;
+  EXPECT_TRUE(ok);
+}
+
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  base::CommandLine::Init(argc, argv);
+  return RUN_ALL_TESTS();
 }

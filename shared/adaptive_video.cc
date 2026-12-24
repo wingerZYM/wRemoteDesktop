@@ -264,15 +264,21 @@ VideoDecision NetworkPolicy::Tick(int64_t now,
         ramp_.rises >= 2 &&
         (ramp_.ms >= 5000 || (ramp_.ms >= 3000 && ramp_.fast_rises >= 2));
   }
-  // Large frames and their packets can straddle adjacent samples. Measure
-  // both rates over the same five seconds. Only a whole window at <=5 fps
-  // qualifies for the lower threshold (WebRTC may halve the allocation).
-  if (!window_demand && clean && at_limit && capture_moving &&
-      s.encoded_bytes && s.primary_bytes) {
+  // After repeated cuts a low-rate encoder may deliver only 2-5 fps.
+  // Without capture feedback, adjacent intervals can split a large frame
+  // and its packets. Require sustained encoder motion, a pinned estimate
+  // and clean delivery. Never use the relaxed 45% threshold in that case.
+  const bool sparse_encoder = reduced_ >= 0 && cap_ < 2000000 &&
+                              available_bps && *available_bps >= .98 * cap_ &&
+                              s.frames >= 2 && s.frames * 1000.0 <= 5 * dt &&
+                              !s.retry_bytes && result.excess_ms < 10;
+  if (!window_demand && clean && at_limit &&
+      (capture_moving || sparse_encoder) && s.encoded_bytes &&
+      s.primary_bytes) {
     if (now - previous > 2000) {
       window = {};
     }
-    window.slow &= s.frames <= static_cast<uint64_t>(5 * dt / 1000);
+    window.slow &= capture_moving && s.frames * 1000.0 <= 5 * dt;
     window.ms += dt;
     window.encoded += s.encoded_bytes;
     window.primary += s.primary_bytes;
@@ -320,6 +326,68 @@ VideoDecision NetworkPolicy::Tick(int64_t now,
   return finish(NetworkState::kStable);
 }
 
+std::optional<int> H264RefinementBudget::SelectQp(int64_t now_ms,
+                                                  int kbps,
+                                                  int fullness,
+                                                  int still_qp,
+                                                  uint64_t queued_bytes,
+                                                  bool allow_partial) const {
+  // The 10-second Viewer sample uses a different clock. Leave half a
+  // second for encoding and delivery, without extending the 8 s input
+  // window. The smoothed encoder allocation is only a payload estimate.
+  constexpr int kSendByMs = 9500;
+  if (stop_ms < 0 || now_ms < stop_ms ||
+      now_ms - stop_ms > kH264RefineWindowMs || kbps <= 0 || fullness != 0 ||
+      !key_bytes || still_qp <= 0) {
+    return std::nullopt;
+  }
+  const int64_t left_ms = kSendByMs - (now_ms - stop_ms);
+  // Include outstanding primary payload in the time occupied by this
+  // choice. A partial text improvement warrants a shorter wait on motion.
+  const auto available = [&](int max_ms) {
+    const uint64_t capacity =
+        std::min<int64_t>(left_ms, max_ms) * std::min(kbps, 2000) / 8;
+    return capacity - std::min(capacity, queued_bytes);
+  };
+  const auto bytes = available(3000);
+  // Approximate delta / latest IDR size ratios on the Intel Mac text
+  // probe, in percent. Compare by division to avoid scaling key_bytes.
+  // Never request more detail than StillDeltaQp or repeat a worse QP.
+  constexpr struct {
+    int floor;
+    unsigned percent;
+  } levels[] = {{36, 350}, {41, 250}, {42, 225}, {43, 200},
+                {44, 150}, {45, 135}, {46, 125}};
+  for (const auto& level : levels) {
+    const int qp = std::max(still_qp, level.floor);
+    if (qp < best_qp && qp <= 46 && key_bytes <= bytes * 100 / level.percent) {
+      return qp;
+    }
+  }
+  // Only the first delta against a replacement QP 51 IDR has been
+  // measured at these levels. QP 49 and 50 lost text detail vs the IDR.
+  if (allow_partial && replacement && best_qp == 51) {
+    const auto partial = available(1200);
+    if (still_qp <= 47 && key_bytes <= partial * 100 / 55) {
+      return 47;
+    }
+    if (still_qp <= 48 && key_bytes <= partial * 100 / 35) {
+      return 48;
+    }
+  }
+  return std::nullopt;
+}
+
+H264Refresh::H264Refresh() = default;
+
+void H264Refresh::RequestEarlyCheck(int kbps) {
+  if (kbps > 0 && optional_ && budget_ && budget_->replacement &&
+      !early_used_) {
+    early_kbps_ = kbps;
+    early_used_ = true;
+  }
+}
+
 bool H264Refresh::Capture(int64_t now,
                           bool changed,
                           bool key,
@@ -328,6 +396,17 @@ bool H264Refresh::Capture(int64_t now,
                           uint64_t epoch,
                           bool stop_key) {
   optional_ = false;
+  const int early = std::exchange(early_kbps_, 0);
+  if (budget_) {
+    budget_->early_kbps = 0;
+  }
+  stop_key_ = adaptive && stop_key;
+  if (epoch != epoch_ || !adaptive || changed || stop_key || key) {
+    budget_.reset();
+    first_delta_ = false;
+    partial_sent_ = false;
+    early_used_ = false;
+  }
   if (epoch != epoch_) {
     next_refine_ = -1;
     epoch_ = epoch;
@@ -345,27 +424,89 @@ bool H264Refresh::Capture(int64_t now,
     pending_ = true;
     settle_at_ = -1;
   }
+  // A later key request replaces the prediction reference, not the
+  // stop time. Only arm after WebRTC accepts the replacement.
+  late_key_ = key && !stop_key && !changed && after_stop_key_ &&
+              next_refine_ >= 0 && now > last_change_ &&
+              now - last_change_ <= kH264RefineWindowMs;
   if (pending_ || changed || key) {
     return true;
   }
   // Only the external H.264 controller accounts for the cost of each
   // extra delta. Do not retry an optional skip as a lost desktop update.
   const auto quiet_ms = now - last_change_;
-  if (!refine || next_refine_ < 0 || now < next_refine_ || quiet_ms > 8000) {
+  if (!refine || partial_sent_ || next_refine_ < 0 || quiet_ms < 0 ||
+      quiet_ms > kH264RefineWindowMs) {
     return false;
+  }
+  if (now < next_refine_) {
+    // A missed early check never displaces the next regular attempt.
+    if (!early || !budget_ || now <= next_refine_ - kH264RefineIntervalMs) {
+      return false;
+    }
+    budget_->early_kbps = early;
+    early_ms_ = now;
+    optional_ = true;
+    return true;
   }
   // Under a severe allocation cut, the first few attempts can all be
   // skipped while the full-size IDR drains. Space the final attempts out.
   // The stop IDR can take several seconds to drain before a first
   // refinement is allowed. Leave time for more than one delta afterwards,
-  // still bounded to 14 attempts in eight seconds from the replacement.
-  const int interval = after_stop_key_   ? 550
+  // bounded to 14 regular attempts plus one early check per replacement.
+  const int interval = after_stop_key_   ? kH264RefineIntervalMs
                        : quiet_ms < 2000 ? 300
                        : quiet_ms < 4500 ? 500
                                          : 1000;
   next_refine_ = now + interval;
   optional_ = true;
   return true;
+}
+
+void H264Refresh::Completed(bool sent,
+                            uint64_t encoded_bytes,
+                            int qp,
+                            bool key) {
+  pending_ = !sent && !optional_;
+  if (sent || encoded_bytes || key) {
+    early_kbps_ = 0;
+  }
+  if (key) {
+    budget_.reset();
+  }
+  if ((late_key_ || (stop_key_ && qp == 51)) && key && sent && encoded_bytes &&
+      qp > 0) {
+    budget_ = H264RefinementBudget{last_change_, epoch_, encoded_bytes, qp,
+                                   late_key_};
+  }
+  if (!optional_) {
+    return;
+  }
+  // A successful callback only means WebRTC accepted the frame. Compare
+  // these bytes with primary RTP and Viewer feedback on separate clocks.
+  if (sent) {
+    if (budget_ && !budget_->replacement) {
+      if (first_delta_ || qp != 51 || !encoded_bytes) {
+        budget_.reset();
+      }
+      first_delta_ = true;
+    }
+    if (budget_ && qp > 0) {
+      // A partial delta spends the rest of this reference's allowance.
+      // A fresh allocation alone cannot justify appending a larger delta.
+      partial_sent_ = budget_->replacement && (qp == 47 || qp == 48);
+      budget_->best_qp = std::min(budget_->best_qp, qp);
+    }
+    if (budget_ && budget_->early_kbps) {
+      next_refine_ = early_ms_ + kH264RefineIntervalMs;
+    }
+    ++h264_refine_sent;
+    h264_refine_bytes += encoded_bytes;
+  } else if (encoded_bytes) {
+    ++h264_refine_rejected;
+  } else {
+    ++h264_refine_skipped;
+  }
 }
 
 bool StillRefiner::ShouldSend(int64_t now,

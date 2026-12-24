@@ -1,9 +1,9 @@
-#include "remote_desktop/app/l10n/language.h"
 #include <gdk/gdkwayland.h>
+#include "remote_desktop/app/l10n/language.h"
+#include "testing/gtest/include/gtest/gtest.h"
 
 #include <cstdio>
 
-#include "base/check.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
@@ -30,15 +30,17 @@ GtkWidget* Window(bool picker) {
 void Until(auto condition) {
   auto deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
   while (!condition()) {
-    CHECK(g_get_monotonic_time() < deadline);
-    while (gtk_events_pending()) gtk_main_iteration_do(FALSE);
+    ASSERT_TRUE(g_get_monotonic_time() < deadline);
+    while (gtk_events_pending())
+      gtk_main_iteration_do(FALSE);
     g_usleep(1000);
   }
 }
 
 void Click(GtkWidget* dialog, int response) {
-  CHECK(dialog);
-  gtk_button_clicked(GTK_BUTTON(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), response)));
+  ASSERT_TRUE(dialog);
+  gtk_button_clicked(GTK_BUTTON(
+      gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), response)));
 }
 void CheckConversationCallbacks() {
   using remote_desktop::Conversation;
@@ -46,30 +48,35 @@ void CheckConversationCallbacks() {
   Conversation::View view;
   int callbacks = 0;
   conversation.SetSender(base::BindRepeating(
-      [](Conversation* model, Conversation::View* current, int* calls, std::string) {
-        CHECK(model->Read(current->revision, current) && current->entries.size() == 1);
+      [](Conversation* model, Conversation::View* current, int* calls,
+         std::string) {
+        EXPECT_TRUE(model->Read(current->revision, current) &&
+                    current->entries.size() == 1);
         ++*calls;
       },
       &conversation, &view, &callbacks));
   conversation.SetFocusHandler(base::BindRepeating(
       [](Conversation* model, int* calls, bool focused) {
-        CHECK(focused && model->online());
+        EXPECT_TRUE(focused && model->online());
         ++*calls;
       },
       &conversation, &callbacks));
   auto accepted = base::BindRepeating(
       [](Conversation* model, Conversation::View* current, int* calls) {
-        CHECK(model->Read(current->revision, current) && !current->can_accept);
+        EXPECT_TRUE(model->Read(current->revision, current) &&
+                    !current->can_accept);
         ++*calls;
       },
       &conversation, &view, &callbacks);
-  CHECK(conversation.Send("你好"));
+  EXPECT_TRUE(conversation.Send("你好"));
   conversation.SetEditing(true);
   const auto id = conversation.StartFile(false, "资料.txt", 12, accepted, {});
   conversation.FileAction(id, true);
   conversation.FileAction(id, true);
-  CHECK(callbacks == 3);
-  std::puts("PASS conversation callbacks can read the updated state without deadlock");
+  EXPECT_TRUE(callbacks == 3);
+  std::puts(
+      "PASS conversation callbacks can read the updated state without "
+      "deadlock");
 }
 
 void CheckWaylandHostPopup() {
@@ -82,20 +89,22 @@ void CheckWaylandHostPopup() {
   gtk_container_add(GTK_CONTAINER(window), content);
   gtk_widget_show(content);
   bool paused = false;
-  model.SetFocusHandler(base::BindRepeating([](bool* state, bool editing) {
-    *state = editing;
-  }, &paused));
+  model.SetFocusHandler(base::BindRepeating(
+      [](bool* state, bool editing) { *state = editing; }, &paused));
   g_signal_connect(window, "map", G_CALLBACK(+[](GtkWidget*, gpointer data) {
-    CHECK(*static_cast<bool*>(data) && remote_desktop::wayland_panel_open.load());
-  }), &paused);
+                     EXPECT_TRUE(*static_cast<bool*>(data) &&
+                                 remote_desktop::wayland_panel_open.load());
+                   }),
+                   &paused);
   model.Incoming(1, "你好");
   panel.Refresh(false);
-  CHECK(paused && gtk_widget_get_mapped(window));
+  EXPECT_TRUE(paused && gtk_widget_get_mapped(window));
   panel.Detach();
   gtk_widget_destroy(window);
   model.SetFocusHandler({});
   remote_desktop::wayland_panel_open.store(false);
-  std::puts("PASS Wayland Host pauses remote input before mapping incoming chat");
+  std::puts(
+      "PASS Wayland Host pauses remote input before mapping incoming chat");
 }
 
 void CheckConversationFormatting() {
@@ -108,23 +117,23 @@ void CheckConversationFormatting() {
   gtk_widget_show(content);
   conversation.SetSender(base::BindRepeating([](std::string) {}));
   panel.Refresh(false);
-  CHECK(!gtk_widget_get_visible(window));
+  EXPECT_TRUE(!gtk_widget_get_visible(window));
   conversation.Incoming(1, "你好");
   panel.Refresh(false);
-  CHECK(gtk_widget_get_mapped(window));
+  EXPECT_TRUE(gtk_widget_get_mapped(window));
   gtk_widget_hide(window);
-  CHECK(conversation.Send("收到"));
+  EXPECT_TRUE(conversation.Send("收到"));
   panel.Refresh(false);
-  CHECK(!gtk_widget_get_visible(window));
+  EXPECT_TRUE(!gtk_widget_get_visible(window));
   auto action = base::BindRepeating([] {});
   const auto id = conversation.StartFile(false, "资料.txt", 12, action, action);
   panel.Refresh(false);
-  CHECK(gtk_widget_get_mapped(window));
+  EXPECT_TRUE(gtk_widget_get_mapped(window));
   auto child = [](GtkWidget* box, unsigned index) {
     auto* children = gtk_container_get_children(GTK_CONTAINER(box));
     auto* widget = GTK_WIDGET(g_list_nth_data(children, index));
     g_list_free(children);
-    CHECK(widget);
+    EXPECT_TRUE(widget);
     return widget;
   };
   auto* history = child(child(child(content, 0), 0), 0);
@@ -132,80 +141,83 @@ void CheckConversationFormatting() {
   auto label = [](GtkWidget* w) {
     return std::string(gtk_label_get_text(GTK_LABEL(w)));
   };
-  CHECK(gtk_widget_get_halign(bubble(0)) == GTK_ALIGN_START);
-  CHECK(gtk_widget_get_halign(bubble(1)) == GTK_ALIGN_END);
-  CHECK(label(child(bubble(0), 0)) == "你好");
-  CHECK(label(child(bubble(1), 0)) == "收到");
-  CHECK(label(child(child(history, 0), 0)) == "今天");
+  EXPECT_TRUE(gtk_widget_get_halign(bubble(0)) == GTK_ALIGN_START);
+  EXPECT_TRUE(gtk_widget_get_halign(bubble(1)) == GTK_ALIGN_END);
+  EXPECT_TRUE(label(child(bubble(0), 0)) == "你好");
+  EXPECT_TRUE(label(child(bubble(1), 0)) == "收到");
+  EXPECT_TRUE(label(child(child(history, 0), 0)) == "今天");
   auto* outgoing_caption = child(child(history, 1), 2);
   const auto time = label(outgoing_caption).substr(0, 5);
-  CHECK(time.size() == 5 && time[2] == ':');
+  EXPECT_TRUE(time.size() == 5 && time[2] == ':');
   gtk_widget_hide(window);
   conversation.Delivered(1);
   panel.Refresh(false);
-  CHECK(!gtk_widget_get_visible(window));
-  CHECK(label(outgoing_caption) == time + " · 已送达");
+  EXPECT_TRUE(!gtk_widget_get_visible(window));
+  EXPECT_TRUE(label(outgoing_caption) == time + " · 已送达");
   auto* card = bubble(2);
   auto file_text = [&](GtkWidget* bubble) {
     return label(child(child(bubble, 0), 1));
   };
   auto* progress = child(card, 1);
-  CHECK(GTK_IS_PROGRESS_BAR(progress) && !gtk_widget_get_visible(progress));
+  EXPECT_TRUE(GTK_IS_PROGRESS_BAR(progress) &&
+              !gtk_widget_get_visible(progress));
   auto* actions = child(card, 2);
-  CHECK(gtk_widget_get_halign(card) == GTK_ALIGN_START);
-  CHECK(gtk_widget_get_visible(child(actions, 0)));
+  EXPECT_TRUE(gtk_widget_get_halign(card) == GTK_ALIGN_START);
+  EXPECT_TRUE(gtk_widget_get_visible(child(actions, 0)));
   gtk_button_clicked(GTK_BUTTON(child(actions, 0)));
   conversation.FileStatus(id,
                           {remote_desktop::l10n::Id::kByteCount, "50%  6 / 12"},
                           Conversation::FilePhase::kTransferring, 50);
   conversation.Incoming(2, "稍等");
   panel.Refresh(false);
-  CHECK(gtk_widget_get_mapped(window));
-  CHECK(gtk_widget_get_visible(progress));
-  CHECK_EQ(gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(progress)), 0.5);
-  CHECK(bubble(2) == card && !gtk_widget_get_visible(child(actions, 0)));
-  CHECK(file_text(card) == "资料.txt\n12 字节\n50%  6 / 12 字节");
-  CHECK(remote_desktop::l10n::SetLanguage(
+  EXPECT_TRUE(gtk_widget_get_mapped(window));
+  EXPECT_TRUE(gtk_widget_get_visible(progress));
+  EXPECT_EQ(gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(progress)), 0.5);
+  EXPECT_TRUE(bubble(2) == card && !gtk_widget_get_visible(child(actions, 0)));
+  EXPECT_TRUE(file_text(card) == "资料.txt\n12 字节\n50%  6 / 12 字节");
+  EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kEnglish));
   panel.Refresh(false);
-  CHECK(bubble(2) == card && file_text(card) == "资料.txt\n12 bytes\n50%  6 / 12 bytes");
-  CHECK(label(outgoing_caption) == time + " · Delivered");
-  CHECK(!gtk_widget_get_can_focus(child(bubble(0), 0)));
-  CHECK(gtk_label_get_selectable(GTK_LABEL(child(bubble(0), 0))));
-  CHECK(remote_desktop::l10n::SetLanguage(
+  EXPECT_TRUE(bubble(2) == card &&
+              file_text(card) == "资料.txt\n12 bytes\n50%  6 / 12 bytes");
+  EXPECT_TRUE(label(outgoing_caption) == time + " · Delivered");
+  EXPECT_TRUE(!gtk_widget_get_can_focus(child(bubble(0), 0)));
+  EXPECT_TRUE(gtk_label_get_selectable(GTK_LABEL(child(bubble(0), 0))));
+  EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kChinese));
   conversation.FileStatus(id, remote_desktop::l10n::Id::kSaved,
                           Conversation::FilePhase::kSaved);
   panel.Refresh(false);
-  CHECK(!gtk_widget_get_visible(progress));
-  CHECK(bubble(2) == card && !gtk_widget_get_visible(actions));
-  CHECK(file_text(card) == "资料.txt\n12 字节\n已保存");
+  EXPECT_TRUE(!gtk_widget_get_visible(progress));
+  EXPECT_TRUE(bubble(2) == card && !gtk_widget_get_visible(actions));
+  EXPECT_TRUE(file_text(card) == "资料.txt\n12 字节\n已保存");
   const auto send_id = conversation.StartFile(true, {}, 0, {}, action);
   conversation.FileName(send_id, "回传.txt", 0);
   panel.Refresh(false);
-  CHECK(gtk_widget_get_halign(bubble(4)) == GTK_ALIGN_END);
+  EXPECT_TRUE(gtk_widget_get_halign(bubble(4)) == GTK_ALIGN_END);
   conversation.FileAction(id, false);
   Conversation::View snapshot;
-  CHECK(conversation.Read(0, &snapshot) && snapshot.file_id == send_id &&
-        snapshot.can_cancel);
+  EXPECT_TRUE(conversation.Read(0, &snapshot) && snapshot.file_id == send_id &&
+              snapshot.can_cancel);
   GtkWidget* pinned = bubble(4);
   for (uint64_t i = 0; i < 140; ++i) {
     conversation.Incoming(10 + i, "继续聊天");
   }
   panel.Refresh(false);
-  CHECK(bubble(0) == pinned);
+  EXPECT_TRUE(bubble(0) == pinned);
   conversation.FileStatus(send_id, remote_desktop::l10n::Id::kTransferCanceled,
                           Conversation::FilePhase::kCanceled);
   panel.Refresh(false);
-  CHECK(bubble(0) == pinned && file_text(pinned) == "回传.txt\n0 字节\n已取消");
+  EXPECT_TRUE(bubble(0) == pinned &&
+              file_text(pinned) == "回传.txt\n0 字节\n已取消");
   conversation.SetSender({});
   auto* adjustment = gtk_scrolled_window_get_vadjustment(
       GTK_SCROLLED_WINDOW(child(content, 0)));
-  CHECK(g_signal_handler_find(adjustment, G_SIGNAL_MATCH_DATA, 0, 0, nullptr,
-                              nullptr, &panel));
+  EXPECT_TRUE(g_signal_handler_find(adjustment, G_SIGNAL_MATCH_DATA, 0, 0,
+                                    nullptr, nullptr, &panel));
   panel.Detach();
-  CHECK(!g_signal_handler_find(adjustment, G_SIGNAL_MATCH_DATA, 0, 0, nullptr,
-                               nullptr, &panel));
+  EXPECT_TRUE(!g_signal_handler_find(adjustment, G_SIGNAL_MATCH_DATA, 0, 0,
+                                     nullptr, nullptr, &panel));
   gtk_widget_destroy(window);
   std::puts(
       "PASS GTK message sides, timestamps, delivery receipt and inline "
@@ -213,22 +225,23 @@ void CheckConversationFormatting() {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
+TEST(GtkUploadTest, ConsentPickerAndCancellation) {
   base::ScopedTempDir profile;
-  CHECK(profile.CreateUniqueTempDir());
-  CHECK(g_setenv("XDG_CONFIG_HOME", profile.GetPath().value().c_str(), TRUE));
-  CHECK(remote_desktop::l10n::SetLanguage(
+  ASSERT_TRUE(profile.CreateUniqueTempDir());
+  ASSERT_TRUE(
+      g_setenv("XDG_CONFIG_HOME", profile.GetPath().value().c_str(), TRUE));
+  EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kChinese));
   g_setenv("GSETTINGS_BACKEND", "memory", TRUE);
-  gtk_init(&argc, &argv);
+  gtk_init(nullptr, nullptr);
   GtkWidget* owner = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   GtkWidget* result = gtk_label_new("");
   gtk_container_add(GTK_CONTAINER(owner), result);
   gtk_widget_show_all(owner);
   base::ScopedTempDir tmp;
-  CHECK(tmp.CreateUniqueTempDir());
+  ASSERT_TRUE(tmp.CreateUniqueTempDir());
   auto path = tmp.GetPath().AppendASCII("example.txt");
-  CHECK(base::WriteFile(path, "original"));
+  EXPECT_TRUE(base::WriteFile(path, "original"));
   GdkWindow* owner_surface = gtk_widget_get_window(owner);
   GdkMonitor* monitor = gdk_display_get_monitor_at_window(
       gdk_window_get_display(owner_surface), owner_surface);
@@ -236,20 +249,23 @@ int main(int argc, char** argv) {
   gdk_monitor_get_workarea(monitor, &work);
   GSettings* chooser_settings = g_settings_new("org.gtk.Settings.FileChooser");
   for (bool sender : {false, true}) {
-    CHECK(g_settings_set(chooser_settings, "window-size", "(ii)",
-                         work.width + 200, work.height + 150));
+    EXPECT_TRUE(g_settings_set(chooser_settings, "window-size", "(ii)",
+                               work.width + 200, work.height + 150));
     base::FilePath selected;
     bool canceled = false;
-    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner), GTK_LABEL(result));
+    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner),
+                                                  GTK_LABEL(result));
     ui->Show(sender, "资料.txt", 12,
-        base::BindOnce([](base::FilePath* out, base::FilePath p) { *out = std::move(p); }, &selected),
-        base::BindOnce([](bool* flag) { *flag = true; }, &canceled));
+             base::BindOnce([](base::FilePath* out,
+                               base::FilePath p) { *out = std::move(p); },
+                            &selected),
+             base::BindOnce([](bool* flag) { *flag = true; }, &canceled));
     if (!sender) {
-      CHECK(Window(false) && !Window(true) && selected.empty());
+      EXPECT_TRUE(Window(false) && !Window(true) && selected.empty());
       Click(Window(false), GTK_RESPONSE_ACCEPT);
     }
     GtkWidget* picker = Window(true);
-    CHECK(picker && selected.empty());
+    EXPECT_TRUE(picker && selected.empty());
     auto* confirm = gtk_dialog_get_widget_for_response(GTK_DIALOG(picker),
                                                        GTK_RESPONSE_ACCEPT);
     Until([&] {
@@ -279,88 +295,106 @@ int main(int argc, char** argv) {
              y + button_height <= work.y + work.height;
     });
     if (sender) {
-      CHECK(gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(picker), path.value().c_str()));
+      EXPECT_TRUE(gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(picker),
+                                                path.value().c_str()));
     } else {
-      CHECK(gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(picker), tmp.GetPath().value().c_str()));
-      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker), "example.txt");
+      EXPECT_TRUE(gtk_file_chooser_set_current_folder(
+          GTK_FILE_CHOOSER(picker), tmp.GetPath().value().c_str()));
+      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker),
+                                        "example.txt");
     }
     auto ready = [&](const base::FilePath& expected) {
       auto* name = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(picker));
       bool match = name && expected.value() == name;
       g_free(name);
-      return match && gtk_widget_is_sensitive(
-          gtk_dialog_get_widget_for_response(GTK_DIALOG(picker), GTK_RESPONSE_ACCEPT));
+      return match &&
+             gtk_widget_is_sensitive(gtk_dialog_get_widget_for_response(
+                 GTK_DIALOG(picker), GTK_RESPONSE_ACCEPT));
     };
     Until([&] { return ready(path); });
     if (!sender) {
       Click(picker, GTK_RESPONSE_ACCEPT);
-      Until([&] { return std::string_view(gtk_window_get_title(GTK_WINDOW(picker))) ==
-                           "同名文件已存在，请换一个文件名"; });
-      CHECK(selected.empty() && Window(true) == picker);
+      Until([&] {
+        return std::string_view(gtk_window_get_title(GTK_WINDOW(picker))) ==
+               "同名文件已存在，请换一个文件名";
+      });
+      EXPECT_TRUE(selected.empty() && Window(true) == picker);
       gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker), "saved.txt");
     }
-    const auto expected = sender ? path : tmp.GetPath().AppendASCII("saved.txt");
+    const auto expected =
+        sender ? path : tmp.GetPath().AppendASCII("saved.txt");
     Until([&] { return ready(expected); });
     Click(picker, GTK_RESPONSE_ACCEPT);
     Until([&] { return !selected.empty(); });
-    CHECK(selected == expected && !Window(true) && !canceled);
+    EXPECT_TRUE(selected == expected && !Window(true) && !canceled);
     ui->Progress(4, 12);
-    GList* children = gtk_container_get_children(GTK_CONTAINER(
-        gtk_dialog_get_content_area(GTK_DIALOG(Window(false)))));
+    GList* children = gtk_container_get_children(
+        GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(Window(false)))));
     bool progress = false;
     for (auto* node = children; node; node = node->next)
       if (GTK_IS_PROGRESS_BAR(node->data))
         progress = gtk_widget_get_visible(GTK_WIDGET(node->data)) &&
-                   gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(node->data)) == 4.0 / 12;
+                   gtk_progress_bar_get_fraction(
+                       GTK_PROGRESS_BAR(node->data)) == 4.0 / 12;
     g_list_free(children);
-    CHECK(progress);
+    EXPECT_TRUE(progress);
     Click(Window(false), GTK_RESPONSE_CANCEL);
-    CHECK(canceled);
+    EXPECT_TRUE(canceled);
     ui->Result("UPLOAD_CANCELED");
-    CHECK(std::string_view(gtk_label_get_text(GTK_LABEL(result))) == "文件传输已取消。");
+    EXPECT_TRUE(std::string_view(gtk_label_get_text(GTK_LABEL(result))) ==
+                "文件传输已取消。");
   }
   g_object_unref(chooser_settings);
   std::puts("PASS send and save buttons fit inside the desktop work area");
   // The other endpoint can withdraw while the local chooser is open.
   {
     bool declined = false;
-    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner), GTK_LABEL(result));
-    ui->Show(false, "file.txt", 7, {}, base::BindOnce([](bool* b) { *b = true; }, &declined));
+    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner),
+                                                  GTK_LABEL(result));
+    ui->Show(false, "file.txt", 7, {},
+             base::BindOnce([](bool* b) { *b = true; }, &declined));
     Click(Window(false), GTK_RESPONSE_CANCEL);
-    CHECK(declined && !Window(true));
+    EXPECT_TRUE(declined && !Window(true));
   }
   {
-    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner), GTK_LABEL(result));
+    auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner),
+                                                  GTK_LABEL(result));
     ui->Show(true, {}, 0, {}, {});
-    CHECK(Window(true));
+    EXPECT_TRUE(Window(true));
   }
-  CHECK(!Window(true) && !Window(false));
-  const auto preference = profile.GetPath().AppendASCII("wRD").AppendASCII("language");
-  CHECK(remote_desktop::l10n::SetLanguage(remote_desktop::l10n::Language::kEnglish));
+  EXPECT_TRUE(!Window(true) && !Window(false));
+  const auto preference =
+      profile.GetPath().AppendASCII("wRD").AppendASCII("settings.json");
+  EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
+      remote_desktop::l10n::Language::kEnglish));
   // Simulate a different process changing the file between the two prompts.
-  CHECK(base::WriteFile(preference, "zh-CN"));
+  EXPECT_TRUE(
+      base::WriteFile(preference, R"({"schemaVersion":1,"language":"zh-CN"})"));
   {
     auto ui = remote_desktop::MakeGtkUploadDialog(GTK_WINDOW(owner),
                                                   GTK_LABEL(result));
     ui->Show(false, "资料.txt", 1, base::BindOnce([](base::FilePath) {}), {});
-    CHECK_EQ(std::string(gtk_window_get_title(GTK_WINDOW(Window(false)))),
-             "wRD · 接收文件");
-    CHECK(base::WriteFile(preference, "en-US"));
+    EXPECT_EQ(std::string(gtk_window_get_title(GTK_WINDOW(Window(false)))),
+              "wRD · 接收文件");
+    EXPECT_TRUE(base::WriteFile(preference,
+                                R"({"schemaVersion":1,"language":"en-US"})"));
     Click(Window(false), GTK_RESPONSE_ACCEPT);
     auto* picker = Window(true);
-    CHECK(picker);
-    CHECK_EQ(std::string(gtk_window_get_title(GTK_WINDOW(picker))),
-             "Receive file · Choose a new file name");
+    ASSERT_TRUE(picker);
+    EXPECT_EQ(std::string(gtk_window_get_title(GTK_WINDOW(picker))),
+              "Receive file · Choose a new file name");
     auto* save = gtk_dialog_get_widget_for_response(GTK_DIALOG(picker),
                                                     GTK_RESPONSE_ACCEPT);
-    CHECK_EQ(std::string(gtk_button_get_label(GTK_BUTTON(save))),
-             "Accept and save");
+    EXPECT_EQ(std::string(gtk_button_get_label(GTK_BUTTON(save))),
+              "Accept and save");
   }
-  CHECK(remote_desktop::l10n::SetLanguage(
+  EXPECT_TRUE(remote_desktop::l10n::SetLanguage(
       remote_desktop::l10n::Language::kChinese));
   gtk_widget_destroy(owner);
   CheckConversationCallbacks();
   CheckConversationFormatting();
   CheckWaylandHostPopup();
-  std::puts("PASS GTK send, receive, explicit save, progress, cancel and remote withdrawal");
+  std::puts(
+      "PASS GTK send, receive, explicit save, progress, cancel and "
+      "remote withdrawal");
 }

@@ -1,6 +1,35 @@
 #include "remote_desktop/shared/video_sample.h"
 
 namespace remote_desktop {
+namespace {
+// Do not publish partial timing for a subset of streams. Losing this
+// optional statistic must not reset the rate controller's byte interval.
+void AddTiming(const RtpTotals& prev,
+               const RtpTotals& curr,
+               std::optional<PacketSendTiming>& total) {
+  if (!total) {
+    return;
+  }
+  if (!prev.timing || !curr.timing ||
+      curr.timing->packets < prev.timing->packets ||
+      curr.timing->delay_us < prev.timing->delay_us) {
+    total.reset();
+    return;
+  }
+  const auto packets = curr.timing->packets - prev.timing->packets;
+  const auto delay = curr.timing->delay_us - prev.timing->delay_us;
+  // Bound both sums to the numeric limit for local video diagnostics.
+  constexpr uint64_t kLimit = 1'000'000'000'000;
+  if ((!packets && delay) || packets > kLimit - total->packets ||
+      delay > kLimit - total->delay_us) {
+    total.reset();
+    return;
+  }
+  total->packets += packets;
+  total->delay_us += delay;
+}
+}  // namespace
+
 VideoReading::VideoReading() = default;
 VideoReading::~VideoReading() = default;
 VideoReading::VideoReading(const VideoReading&) = default;
@@ -31,6 +60,7 @@ std::optional<VideoInterval> VideoIntervals::Push(const VideoReading& now) {
   result.encoded_bytes = now.encoded.bytes - old->encoded.bytes;
   result.frames = now.encoded.frames - old->encoded.frames;
   result.keys = now.encoded.keys - old->encoded.keys;
+  result.timing.emplace();
   for (const auto& [id, curr] : now.streams) {
     auto it = old->streams.find(id);
     if (it == old->streams.end())
@@ -48,6 +78,7 @@ std::optional<VideoInterval> VideoIntervals::Push(const VideoReading& now) {
     result.retry_bytes += retry;
     result.nack += curr.nack - prev.nack;
     result.pli += curr.pli - prev.pli;
+    AddTiming(prev, curr, result.timing);
   }
   return result;
 }

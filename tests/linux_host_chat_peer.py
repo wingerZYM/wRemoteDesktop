@@ -40,6 +40,11 @@ class F8Probe:
         lib.XGrabKey(display, self.code, 1 << 15, lib.XDefaultRootWindow(display), 0, 1, 1)
         lib.XSync(display, 0)
 
+    def close(self):
+        # Release the passive grab before another round reuses this display.
+        self.keys.x.XCloseDisplay.argtypes = [c_void_p]
+        self.keys.x.XCloseDisplay(self.keys.display)
+
     def presses(self):
         lib, display = self.keys.x, self.keys.display
         event = (c_long * 24)()

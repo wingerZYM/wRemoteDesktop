@@ -38,11 +38,13 @@
 #include "remote_desktop/host/win/h264/rate_control.h"  // nogncheck: Windows Host only.
 #endif
 #include "remote_desktop/app/l10n/language.h"
+#include "remote_desktop/app/settings/editor.h"
 #include "remote_desktop/host/host.h"  // nogncheck: fixture supplies its own session backend.
 #include "remoting/host/win/input_extra_info.h"  // nogncheck: fixture supplies its own session backend.
 #include "remote_desktop/viewer/viewer.h"  // nogncheck: fixture supplies its own session backend.
 
 namespace loc = remote_desktop::l10n;
+namespace prefs = remote_desktop::prefs;
 using loc::Id;
 using loc::Wide;
 
@@ -94,12 +96,33 @@ class App {
         can_switch_(can_switch),
         status_(std::move(status)) {}
   const loc::Message& status() const { return status_; }
-  ~App() { remote_desktop::support::CloseWinWindows(hwnd_); }
+  ~App() { prefs::SetActions({}); remote_desktop::support::CloseWinWindows(hwnd_); }
   INT_PTR Show(HINSTANCE module, RECT* bounds) {
     bounds_ = bounds;
-    return DialogBoxParamW(module,
-                           MAKEINTRESOURCEW(is_host_ ? IDD_APP : IDD_HOME),
-                           nullptr, Dialog, reinterpret_cast<LPARAM>(this));
+    // Both dialogs stay responsive while a session is running. DialogBox's
+    // private loop only handles navigation for the launcher itself.
+    HWND launcher = CreateDialogParamW(
+        module, MAKEINTRESOURCEW(is_host_ ? IDD_APP : IDD_HOME), nullptr,
+        Dialog, reinterpret_cast<LPARAM>(this));
+    if (!launcher) {
+      return -1;
+    }
+    ShowWindow(launcher, SW_SHOWNORMAL);
+    MSG message;
+    while (!finished_) {
+      const int result = GetMessageW(&message, nullptr, 0, 0);
+      if (result <= 0) {
+        close_result_ = result;
+        break;
+      }
+      if (!remote_desktop::support::DispatchWinSettingsMessage(&message) &&
+          !IsDialogMessageW(launcher, &message)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+    }
+    DestroyWindow(launcher);
+    return close_result_;
   }
 
  private:
@@ -162,6 +185,24 @@ class App {
       self = reinterpret_cast<App*>(lp);
       SetWindowLongPtrW(hwnd, DWLP_USER, lp);
       self->hwnd_ = hwnd;
+      prefs::SetActions([self, hwnd] {
+        prefs::Actions actions;
+        if (self->is_host_ && self->process_.IsValid()) {
+          const bool sharing = self->host_.connected();
+          const int control = sharing ? IDC_SHARE_AUDIO : IDC_TOGETHER;
+          actions.push_back(prefs::FocusAction(
+              sharing ? Id::kShareSystemAudio : Id::kTogether,
+              IsWindowEnabled(GetDlgItem(hwnd, control)),
+              IsDlgButtonChecked(hwnd, control) == BST_CHECKED,
+              [self, hwnd, control] {
+                self->options_expanded_ = true;
+                self->LayoutOptions();
+                PostMessageW(hwnd, WM_NEXTDLGCTL,
+                             reinterpret_cast<WPARAM>(GetDlgItem(hwnd, control)), TRUE);
+              }));
+        }
+        return actions;
+      });
       if (self->is_host_ || !self->can_switch_) {
         remote_desktop::diagnostics::SetRole(self->is_host_);
       }
@@ -265,18 +306,9 @@ class App {
       return TRUE;
     }
     switch (LOWORD(wp)) {
-      case IDM_LANGUAGE_SYSTEM:
-      case IDM_LANGUAGE_CHINESE:
-      case IDM_LANGUAGE_ENGLISH:
-        loc::SetLanguage(
-            LOWORD(wp) == IDM_LANGUAGE_SYSTEM    ? loc::Language::kSystem
-            : LOWORD(wp) == IDM_LANGUAGE_CHINESE ? loc::Language::kChinese
-                                                 : loc::Language::kEnglish);
-        self->RefreshLabels();
-        break;
       case IDC_GENERATE:
         if (!self->is_host_ && !self->process_.IsValid() && self->can_switch_) {
-          EndDialog(hwnd, kChangeRole);
+          self->Finish(kChangeRole);
         }
         break;
       case IDC_ROLE_BACK:
@@ -399,6 +431,16 @@ class App {
         }
         break;
       case IDC_TOGETHER:
+        if (self->process_.IsValid() &&
+            (MessageBoxW(hwnd, Wide(Id::kPrefRenew), Wide(Id::kSettings),
+                         MB_YESNO | MB_DEFBUTTON2) != IDYES ||
+             !self->process_.IsValid() || !self->is_host_ || self->host_.connected() ||
+             self->host_.requested() || self->host_.stopping())) {
+          CheckDlgButton(hwnd, IDC_TOGETHER, IsDlgButtonChecked(hwnd, IDC_TOGETHER) == BST_CHECKED
+                                              ? BST_UNCHECKED : BST_CHECKED);
+          break;
+        }
+        [[fallthrough]];
       case IDC_RENEW:
         if (self->is_host_ && !self->host_.requested() &&
             !self->host_.stopping()) {
@@ -479,7 +521,7 @@ class App {
     HMENU settings = GetSubMenu(bar, 0);
     remote_desktop::support::AppendWinMenu(settings);
     remote_desktop::support::RefreshWinMenu(settings);
-    HMENU languages = GetSubMenu(settings, 0);
+    static_assert(IDM_PREFERENCES == static_cast<int>(remote_desktop::support::Command::kPreferences));
     const auto rename = [](HMENU menu, UINT position, Id text) {
       MENUITEMINFOW info{sizeof(info)};
       info.fMask = MIIM_STRING;
@@ -487,14 +529,6 @@ class App {
       SetMenuItemInfoW(menu, position, TRUE, &info);
     };
     rename(bar, 0, Id::kAppMenu);
-    rename(settings, 0, Id::kLanguage);
-    rename(languages, 0, Id::kSystem);
-    const UINT checked =
-        preference_ == loc::Language::kSystem    ? IDM_LANGUAGE_SYSTEM
-        : preference_ == loc::Language::kChinese ? IDM_LANGUAGE_CHINESE
-                                                 : IDM_LANGUAGE_ENGLISH;
-    CheckMenuRadioItem(languages, IDM_LANGUAGE_SYSTEM, IDM_LANGUAGE_ENGLISH,
-                       checked, MF_BYCOMMAND);
     view_.RefreshLabels();
     last_seconds_ = -1;
     SetWindowTextW(
@@ -540,12 +574,18 @@ class App {
                        : Wide(file_ready_ ? Id::kSendFileToPeer : Id::kChat);
     SetDlgItemTextW(hwnd_, IDC_SEND_FILE, title.c_str());
   }
+  void Finish(INT_PTR result) {
+    close_result_ = result;
+    finished_ = true;
+    // A synchronous close can arrive inside GetMessage.
+    PostMessageW(hwnd_, WM_NULL, 0, 0);
+  }
   void Close() {
     closing_ = true;
     if (process_.IsValid()) {
       Stop();
     } else {
-      EndDialog(hwnd_, close_result_);
+      Finish(close_result_);
     }
   }
   void RestartAsAdmin() {
@@ -888,7 +928,7 @@ class App {
         } else {
           launcher_.Finished(attempt_, code == 0);
         }
-        EndDialog(hwnd_, close_result_);
+        Finish(close_result_);
         return;
       }
       if (is_host_ && host_.requested()) {
@@ -902,7 +942,7 @@ class App {
       }
       if (completed_request) {
         status_ = host_.status();
-        EndDialog(hwnd_, kChangeRole);
+        Finish(kChangeRole);
         return;
       }
       const bool restore_focus = !is_host_ && launcher_.user_stopping();
@@ -971,6 +1011,7 @@ class App {
   const bool is_host_;
   const bool can_switch_;
   INT_PTR close_result_ = 0;
+  bool finished_ = false;
   int last_seconds_ = -1;
   loc::Language preference_ = loc::Language::kSystem;
   loc::Language language_ = loc::Language::kSystem;

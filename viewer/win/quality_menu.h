@@ -10,6 +10,7 @@ namespace remote_desktop {
 class QualityMenu {
  public:
   Quality selected() const { return quality_; }
+  void Choose(int index) { if (index >= 0 && index <= 3) Handle(kFirst + index); }
   bool Handle(UINT id) {
     if (!menu_ || id < kFirst || id > kFirst + 3) {
       return false;
