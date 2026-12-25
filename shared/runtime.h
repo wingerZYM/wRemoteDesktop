@@ -15,6 +15,7 @@ bool EqualSecret(std::string_view a, std::string_view b);
 std::vector<std::string> LocalAddresses();
 bool UseRelayOnly();
 void Status(std::string_view line);
+void ReportSessionDiagnostics();
 bool StopRequested();
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 void WatchSessionLauncher();

@@ -26,6 +26,11 @@ std::unique_ptr<remoting::WebrtcVideoEncoder> CreateNativeHardwareEncoder(
     webrtc::VideoCodecType codec);
 #endif
 
+// The wrapper supplies its configured Chromium VPX encoder (Profile 0 only).
+std::unique_ptr<remoting::WebrtcVideoEncoder> CreateDesktopVp9Encoder(
+    std::unique_ptr<remoting::WebrtcVideoEncoder> software,
+    std::unique_ptr<remoting::WebrtcVideoEncoder> hardware = nullptr);
+
 // Keep the configured libaom encoder for same-profile fallback.
 std::unique_ptr<remoting::WebrtcVideoEncoder> CreateDesktopAv1Encoder(
     std::unique_ptr<remoting::WebrtcVideoEncoder> software,

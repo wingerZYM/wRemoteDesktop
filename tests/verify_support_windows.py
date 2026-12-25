@@ -315,7 +315,7 @@ def run(binary, out, *, offscreen=False):
         save(diag, proc.pid, archive, launcher)
         with zipfile.ZipFile(archive) as package:
             for name in package.namelist():
-                assert name in {"manifest.json", "system.json", "session.json", "events.jsonl", "video_samples.jsonl"}
+                assert name in {"manifest.json", "system.json", "session.json", "events.jsonl", "video_samples.jsonl", "performance.jsonl"}
                 body = package.read(name).decode()
                 assert body in preview.replace("\r\n", "\n")
             assert json.loads(package.read("manifest.json"))["contains_raw_logs"] is False

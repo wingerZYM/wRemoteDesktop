@@ -113,8 +113,17 @@ def valid_relay(start, row):
     if require_vp9 and row.get("codec") != "VP9":
         return False
     if row.get("codec") == "VP9" and (require_vp9 or start.get("expect_software")):
-        if row.get("backend") != "libvpx" or row.get("vp9_decoded") is not True:
+        backend = row.get("backend")
+        decoder = row.get("vp9_decoder")
+        if backend not in ("libvpx", "hardware") or row.get("vp9_decoded") is not True:
             return False
+        if backend == "hardware" and (start.get("expect_software") or
+                                      row.get("encoder_path") not in ("vea", "native")):
+            return False
+        # Older software-only reports predate per-role backend fields.
+        if not (backend == "libvpx" and "vp9_decoder" not in row):
+            if decoder not in ("libvpx", "VA-API", "D3D11", "VideoToolbox-hardware"):
+                return False
     elif start.get("expect_software"):
         backend = {"AV1": "libaom", "H264": "OpenH264"}.get(row.get("codec"))
         reason = row.get("fallback", {}).get("encoder")

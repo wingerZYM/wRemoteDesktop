@@ -3,13 +3,14 @@
 #include <VideoToolbox/VideoToolbox.h>
 
 #include "base/apple/scoped_cftyperef.h"
+#include "remote_desktop/viewer/decoder_formats.h"
 #include "third_party/webrtc/api/video/encoded_image.h"
 #include "third_party/webrtc/api/video/i420_buffer.h"
 
 namespace remote_desktop {
 class MacVTDecodeSession {
  public:
-  MacVTDecodeSession(bool av1, bool hardware);
+  MacVTDecodeSession(DecodeCodec codec, bool hardware);
   ~MacVTDecodeSession();
   bool Supported() const;
   // Format description for an AV1 access unit as received from WebRTC RTP.
@@ -24,7 +25,7 @@ class MacVTDecodeSession {
 
  private:
   OSStatus SetFormat(CMVideoFormatDescriptionRef format);
-  const bool av1_;
+  const DecodeCodec codec_;
   const bool hardware_;
   base::apple::ScopedCFTypeRef<CMVideoFormatDescriptionRef> format_;
   base::apple::ScopedCFTypeRef<VTDecompressionSessionRef> session_;

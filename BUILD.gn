@@ -266,6 +266,10 @@ group("tests") {
       "//remote_desktop/tests:mac_viewer_paint_test",
     ]
   }
+  if ((is_win && wrd_windows_h264) || (is_mac && wrd_mac_hardware_encoding) ||
+      (is_linux && wrd_linux_hardware_encoding)) {
+    deps += [ "//remote_desktop/tests:codec_acceleration_test" ]
+  }
   if (is_linux && wrd_linux_hardware_encoding) {
     deps += [ "//remote_desktop/tests:linux_host_codec_test" ]
   }
@@ -285,6 +289,7 @@ group("tests") {
       "//remote_desktop/tests:viewer_paint_test",
       "//remote_desktop/tests:win_clipboard_test",
       "//remote_desktop/tests:win_settings_test",
+      "//remote_desktop/tests:win_support_test",
       "//remote_desktop/tests:win_upload_test",
       "//remote_desktop/tests:win_host_timeout_fixture",
       "//remote_desktop/tests:win_viewer_launcher_fixture",

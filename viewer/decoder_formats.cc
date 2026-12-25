@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <utility>
 
+#include "base/memory/raw_ptr.h"
 #include "remote_desktop/app/settings/preferences.h"
 #include "remote_desktop/shared/runtime.h"
 #include "third_party/webrtc/api/video_codecs/video_decoder.h"
@@ -12,46 +14,70 @@
 namespace remote_desktop {
 namespace {
 
-class Vp9Decoder final : public webrtc::VideoDecoder {
+class SoftwareDecoder final : public webrtc::VideoDecoder,
+                              private webrtc::DecodedImageCallback {
  public:
-  explicit Vp9Decoder(std::unique_ptr<VideoDecoder> decoder)
-      : decoder_(std::move(decoder)) {}
-
+  SoftwareDecoder(DecodeCodec codec, std::unique_ptr<VideoDecoder> decoder)
+      : codec_(codec), decoder_(std::move(decoder)) {}
   bool Configure(const Settings& settings) override {
-    reported_ = false;
-    return decoder_->Configure(settings);
+    first_ = true;
+    return decoder_->Configure(settings) &&
+           decoder_->RegisterDecodeCompleteCallback(this) ==
+               WEBRTC_VIDEO_CODEC_OK;
   }
   int32_t RegisterDecodeCompleteCallback(
-      webrtc::DecodedImageCallback* callback) override {
-    return decoder_->RegisterDecodeCompleteCallback(callback);
+      webrtc::DecodedImageCallback* cb) override {
+    callback_ = cb;
+    return WEBRTC_VIDEO_CODEC_OK;
   }
   int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
-    const int32_t result = decoder_->Decode(image, time);
-    // LibvpxVp9Decoder returns NO_OUTPUT for an invisible frame.
-    if (!reported_ && result == WEBRTC_VIDEO_CODEC_OK) {
-      Status("VIDEO_DECODER codec=VP9 backend=libvpx");
-      reported_ = true;
+    if (!callback_ || (first_ && image.FrameType() !=
+                                     webrtc::VideoFrameType::kVideoFrameKey)) {
+      return WEBRTC_VIDEO_CODEC_ERROR;
     }
-    return result;
+    return decoder_->Decode(image, time);
   }
   DecoderInfo GetDecoderInfo() const override {
     return decoder_->GetDecoderInfo();
   }
-  int32_t Release() override { return decoder_->Release(); }
+  int32_t Release() override {
+    callback_ = nullptr;
+    return decoder_->Release();
+  }
 
  private:
+  void ReportPicture() {
+    if (first_) {
+      Status(codec_ == DecodeCodec::kVp9
+                 ? "VIDEO_DECODER codec=VP9 backend=libvpx"
+                 : "VIDEO_DECODER codec=AV1 backend=dav1d");
+      first_ = false;
+    }
+  }
+  int32_t Decoded(webrtc::VideoFrame& frame) override {
+    ReportPicture();
+    return callback_->Decoded(frame);
+  }
+  void Decoded(webrtc::VideoFrame& frame,
+               std::optional<int32_t> decode_time_ms,
+               std::optional<uint8_t> qp) override {
+    // libvpx supplies the quantizer through this overload. Keep it available
+    // to WebRTC after a hardware-to-software handoff.
+    ReportPicture();
+    callback_->Decoded(frame, decode_time_ms, qp);
+  }
+  const DecodeCodec codec_;
   const std::unique_ptr<VideoDecoder> decoder_;
-  bool reported_ = false;
+  raw_ptr<webrtc::DecodedImageCallback> callback_ = nullptr;
+  bool first_ = true;
 };
 
 }  // namespace
 
-std::unique_ptr<webrtc::VideoDecoder> TrackVp9Decoder(
-    const webrtc::SdpVideoFormat& format,
+std::unique_ptr<webrtc::VideoDecoder> SoftwareFallbackDecoder(
+    DecodeCodec codec,
     std::unique_ptr<webrtc::VideoDecoder> decoder) {
-  if (decoder && format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0()))
-    return std::make_unique<Vp9Decoder>(std::move(decoder));
-  return decoder;
+  return std::make_unique<SoftwareDecoder>(codec, std::move(decoder));
 }
 
 webrtc::SdpVideoFormat DesktopH264Format() {

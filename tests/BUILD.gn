@@ -40,9 +40,34 @@ executable("release_acceptance_test") {
   ]
 }
 
+# Exercise the real dispatcher without bringing up a WebRTC transport.
+executable("viewer_video_stats_test") {
+  include_dirs = [ "//third_party/webrtc" ]
+  testonly = true
+  sources = [
+    "viewer_video_stats_test.cc",
+    "../viewer/video_stats.cc",
+    "//net/base/io_buffer.cc",
+    "//remoting/base/compound_buffer.cc",
+    "//remoting/base/constants.cc",
+    "//remoting/protocol/channel_dispatcher_base.cc",
+    "//remoting/protocol/client_video_stats_dispatcher.cc",
+    "//remoting/protocol/frame_stats.cc",
+  ]
+  deps = [
+    "//base",
+    "//remoting/proto",
+    "//testing/gtest",
+    "//testing/gtest:gtest_main",
+  ]
+}
+
 executable("diagnostics_test") {
   testonly = true
-  sources = [ "diagnostics_test.cc" ]
+  sources = [
+    "diagnostics_performance_test.cc",
+    "diagnostics_test.cc",
+  ]
   deps = [ "//base", "//remote_desktop/shared:diagnostics", "//third_party/zlib/google:zip" ]
   deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
 }
@@ -483,6 +508,25 @@ if (is_win) {
     deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
   }
 
+  executable("viewer_menu_test") {
+    testonly = true
+    sources = [ "viewer_menu_test.cc" ]
+    libs = [ "imm32.lib" ]
+    deps = [ "//testing/gtest" ]
+  }
+
+  executable("win_support_test") {
+    testonly = true
+    sources = [ "win_support_test.cc" ]
+    deps = [
+      "//base",
+      "//remote_desktop/app/l10n",
+      "//remoting/host/win:dpi_aware_exe_manifest",
+      "//testing/gtest",
+      "//testing/gtest:gtest_main",
+    ]
+  }
+
   executable("win_settings_test") {
     testonly = true
     sources = [
@@ -667,6 +711,37 @@ if (is_linux) {
       "//remoting/protocol",
     ]
     deps += [ "//testing/gtest", "//testing/gtest:gtest_main" ]
+  }
+}
+
+if ((is_win && wrd_windows_h264) || (is_mac && wrd_mac_hardware_encoding) ||
+    (is_linux && wrd_linux_hardware_encoding)) {
+  executable("codec_acceleration_test") {
+    testonly = true
+    sources = [ "codec_acceleration_test.cc" ]
+    deps = [
+      "//base",
+      "//media",
+      "//remote_desktop/host/codec:encoders",
+      "//remote_desktop/shared:diagnostics",
+      "//remote_desktop/viewer:decoder_formats",
+      "//remoting/codec:encoder",
+      "//testing/gtest",
+      "//third_party/libaom",
+      "//third_party/libvpx",
+      "//third_party/libyuv",
+      "//third_party/webrtc_overrides:webrtc_component",
+    ]
+    if (is_win) {
+      deps += [
+        "//remote_desktop/host/win/h264:rate_control",
+        "//remote_desktop/viewer/win/h264:decoder",
+      ]
+    } else if (is_mac) {
+      deps += [ "//remote_desktop/viewer/mac/codec:decoder" ]
+    } else {
+      deps += [ "//remote_desktop/viewer/linux/codec:decoder" ]
+    }
   }
 }
 

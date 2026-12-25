@@ -371,6 +371,16 @@ class SessionReportTest(unittest.TestCase):
         self.assertFalse(complete(vp9_decoded=False))
         self.assertFalse(complete(backend="libaom"))
         self.assertFalse(complete(codec="AV1"))
+        self.assertTrue(complete(vp9_decoder="VA-API"))
+        self.assertFalse(complete(vp9_decoder="unknown"))
+        hardware = dict(backend="hardware", encoder_path="vea", vp9_decoder="libvpx")
+        self.assertFalse(complete(**hardware))
+        start["expect_software"] = False
+        self.assertTrue(complete(**hardware))
+        self.assertFalse(complete(backend="hardware", encoder_path="vea"))
+        self.assertFalse(complete(**dict(hardware, encoder_path="unknown")))
+        self.assertFalse(complete(**dict(hardware, vp9_decoded=False)))
+        start["expect_software"] = True
         start.pop("prefer_codec")
         self.assertTrue(complete())
         self.assertFalse(complete(vp9_decoded=False))

@@ -57,7 +57,7 @@ Viewer 根据本机显示器的可用区域设置首帧窗口大小，远端桌�
 
 选择 **自动** 时，Viewer 在双方支持的格式中优先选本机能硬解的格式。H.264 Main 和 AV1 Profile 0 都能硬解时首选 H.264。只有 AV1 能硬解或两者都只能软解时首选 AV1。Host 仍会为选定格式优先尝试硬编，AV1 可回退 libaom，H.264 可回退 OpenH264。
 
-选择 **优先 VP9** 时，Viewer 会将 VP9 Profile 0 排在首位。两端使用 libvpx 软件编解码，可能增加 CPU 占用或发送流量。希望使用硬件加速时建议保留 **自动**。旧版本读取该偏好时使用自动选码。
+选择 **优先 VP9** 时，Viewer 会将 VP9 Profile 0 排在首位。共享端优先用 Chromium VEA 硬编，控制端在 Windows、Linux、macOS 上分别尝试 D3D11、VA-API、VideoToolbox 硬解。两端独立回退到 libvpx，单端支持硬件加速即可受益。实际使用的编解码器可在会话诊断中核对。**自动** 的选码顺序保持不变。旧版本读取该偏好时使用自动选码。
 
 对于 H.264 和 AV1，三个平台的 Host 都先使用 Chromium 的 `VideoEncodeAccelerator`（VEA）。如果 VEA 不支持当前设备或格式、编码出错或超时，Linux 和 macOS 会再尝试原有的硬编后端，覆盖仅支持固定量化参数（CQP）的 VA-API 驱动和 VEA 未列出的 VideoToolbox 格式。硬编均不可用时才切到软件。切换时用当前桌面帧重新编码，发送同格式的关键帧。
 

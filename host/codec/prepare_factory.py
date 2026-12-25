@@ -1,4 +1,4 @@
-"""Generate Host-local copies of the remoting codec factory and wrapper for AV1 and H.264."""
+"""Generate Host-local copies of the remoting codec factory and wrapper for VP9, AV1 and H.264."""
 from pathlib import Path
 import sys
 
@@ -17,6 +17,7 @@ def local_wrapper(source):
 header = local_wrapper(wrapper_header.read_text()).replace(
     'REMOTING_PROTOCOL_WEBRTC_VIDEO_ENCODER_WRAPPER_H_', 'WRD_CODEC_WRAPPER_H_')
 header = change(header, '  bool top_off_active_',
+                '  bool vp9_preferred_encoder_ = false;\n'
                 '  int vp9_width_ = 0;\n  int vp9_height_ = 0;\n'
                 '  remote_desktop::H264Observation h264_observation_;\n'
                 '  remote_desktop::StillRefiner still_refiner_;\n'
@@ -47,6 +48,15 @@ text = change(text, 'encoder_ = WebrtcVideoEncoderGpu::CreateForH264();',
       encoder_ = remote_desktop::CreateDesktopH264Encoder(nullptr, {}, refresh_);""")
 text = change(text, '#include "remoting/codec/webrtc_video_encoder_gpu.h"',
               '#include "remote_desktop/host/codec/encoder.h"')
+vp9_setup = """      encoder_->SetLosslessColor(profile == webrtc::VP9Profile::kProfile1);
+      if (speed.has_value()) {
+        encoder_->SetEncoderSpeed(*speed);
+      }"""
+text = change(text, vp9_setup, vp9_setup + """
+      if (profile == webrtc::VP9Profile::kProfile0) {
+        vp9_preferred_encoder_ = true;
+        encoder_ = remote_desktop::CreateDesktopVp9Encoder(std::move(encoder_));
+      }""")
 # Profile 1 requires I444. The hardware path supplies NV12 (Profile 0).
 text = change(text, 'encoder_->SetUseActiveMap(*active_map);\n      }',
               """encoder_->SetUseActiveMap(*active_map);
@@ -55,7 +65,7 @@ text = change(text, 'encoder_->SetUseActiveMap(*active_map);\n      }',
         encoder_ = remote_desktop::CreateDesktopAv1Encoder(std::move(encoder_));
       }""")
 text = change(text, '  if (encode_pending_) {\n    // If the encoder',
-              '  if (encode_pending_ || codec_type_ == webrtc::kVideoCodecAV1 || '
+              '  if (encode_pending_ || vp9_preferred_encoder_ || codec_type_ == webrtc::kVideoCodecAV1 || '
               'codec_type_ == webrtc::kVideoCodecH264) {\n    // If the encoder')
 text = '#include "remote_desktop/shared/diagnostics.h"\n' + text
 text = change(text, "  bitrate_kbps_ = parameters.bitrate.get_sum_kbps();",
@@ -68,7 +78,9 @@ text = change(text, "  frame_params.bitrate_kbps = bitrate_kbps_;",
               """  frame_params.bitrate_kbps = bitrate_kbps_;
   if (codec_type_ == webrtc::kVideoCodecVP9) {
     frame_params.bitrate_kbps = remote_desktop::BoundedEncoderKbps(bitrate_kbps_);
-    remote_desktop::diagnostics::EncoderRequest(frame_params.bitrate_kbps * 1000);
+    // The Profile 0 backend records its own (possibly smoothed) request.
+    if (!vp9_preferred_encoder_)
+      remote_desktop::diagnostics::EncoderRequest(frame_params.bitrate_kbps * 1000);
   }""")
 # Chromium's software AV1 applies its own remoting bitrate floor after
 # SetRates. Give only our private copy the same policy as the VEA client.
@@ -150,9 +162,8 @@ text = change(text, "  if (desktop_frame->updated_region().is_empty() && !top_of
   if (!changed && !refresh && !refine && !top_off_active_ &&""")
 text = change(text, "  top_off_active_ = (frame->quantizer > kMinQuantizer);",
               """  external_h264_ = frame->codec == webrtc::kVideoCodecH264 && frame->quantizer > 0;
-  // VP9 uses Chromium's VPX encoder directly, outside PreferredEncoder.
-  // Count successful frames here without changing the upstream rate policy.
-  if (frame->codec == webrtc::kVideoCodecVP9) {
+  // Profile 0 is counted by PreferredEncoder, including libvpx fallback.
+  if (frame->codec == webrtc::kVideoCodecVP9 && !vp9_preferred_encoder_) {
     const int width = frame->dimensions.width();
     const int height = frame->dimensions.height();
     if (!vp9_width_)

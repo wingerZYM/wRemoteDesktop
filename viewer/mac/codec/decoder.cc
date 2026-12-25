@@ -14,10 +14,12 @@ namespace {
 class MacDecoder final : public webrtc::VideoDecoder,
                          private webrtc::DecodedImageCallback {
  public:
-  MacDecoder(bool av1,
+  MacDecoder(DecodeCodec codec,
              std::unique_ptr<webrtc::VideoDecoder> software,
              std::optional<unsigned> lose_after)
-      : av1_(av1), software_(std::move(software)), lose_after_(lose_after) {}
+      : codec_(codec),
+        software_(std::move(software)),
+        lose_after_(lose_after) {}
   ~MacDecoder() override { Release(); }
   bool Configure(const Settings& settings) override {
     auto* callback = callback_.get();
@@ -25,7 +27,7 @@ class MacDecoder final : public webrtc::VideoDecoder,
     callback_ = callback;
     settings_ = settings;
     hardware_ = true;
-    vt_ = std::make_unique<MacVTDecodeSession>(av1_, true);
+    vt_ = std::make_unique<MacVTDecodeSession>(codec_, true);
     return (vt_->Supported() && lose_after_ != 0) ||
            UseSoftware("unavailable", 0);
   }
@@ -79,7 +81,7 @@ class MacDecoder final : public webrtc::VideoDecoder,
   DecoderInfo GetDecoderInfo() const override {
     if (vt_) {
       return {hardware_ ? "VideoToolbox-hardware" : "VideoToolbox-software",
-              hardware_};
+              hardware_ && frames_ != 0};
     }
     return software_ ? software_->GetDecoderInfo() : DecoderInfo{};
   }
@@ -124,24 +126,38 @@ class MacDecoder final : public webrtc::VideoDecoder,
     Status(std::string("VIDEO_DECODER_FALLBACK codec=") + Codec() +
            " reason=" + reason + " status=" + std::to_string(status));
     hardware_ = false;
-    if (!av1_) {
-      vt_ = std::make_unique<MacVTDecodeSession>(false, false);
+    if (codec_ == DecodeCodec::kH264) {
+      vt_ = std::make_unique<MacVTDecodeSession>(DecodeCodec::kH264, false);
       return true;
     }
     sw_ready_ = software_->Configure(settings_);
     return sw_ready_ && software_->RegisterDecodeCompleteCallback(this) ==
                             WEBRTC_VIDEO_CODEC_OK;
   }
-  int32_t Decoded(webrtc::VideoFrame& frame) override {
+  void ReportPicture() {
     if (frames_++ == 0) {
       Status(std::string("VIDEO_DECODER codec=") + Codec() + " backend=" +
-             (hardware_ ? "VideoToolbox-hardware"
-                        : (av1_ ? "dav1d" : "VideoToolbox-software")));
+             (hardware_
+                  ? "VideoToolbox-hardware"
+                  : (codec_ == DecodeCodec::kVp9   ? "libvpx"
+                     : codec_ == DecodeCodec::kAv1 ? "dav1d"
+                                                   : "VideoToolbox-software")));
     }
+  }
+  int32_t Decoded(webrtc::VideoFrame& frame) override {
+    ReportPicture();
     return callback_->Decoded(frame);
   }
-  const char* Codec() const { return av1_ ? "AV1" : "H264"; }
-  const bool av1_;
+  void Decoded(webrtc::VideoFrame& frame,
+               std::optional<int32_t> decode_time_ms,
+               std::optional<uint8_t> qp) override {
+    // libvpx supplies the quantizer through this overload. Keep it available
+    // to WebRTC after a hardware-to-software handoff.
+    ReportPicture();
+    callback_->Decoded(frame, decode_time_ms, qp);
+  }
+  const char* Codec() const { return DecodeCodecName(codec_); }
+  const DecodeCodec codec_;
   const std::unique_ptr<webrtc::VideoDecoder> software_;
   const std::optional<unsigned> lose_after_;
   std::unique_ptr<MacVTDecodeSession> vt_;
@@ -176,17 +192,22 @@ class Factory final : public webrtc::VideoDecoderFactory {
       const webrtc::Environment& env,
       const webrtc::SdpVideoFormat& format) override {
     if (format.IsSameCodec(DesktopH264Format())) {
-      return std::make_unique<MacDecoder>(false, nullptr, lose_after_);
+      return std::make_unique<MacDecoder>(DecodeCodec::kH264, nullptr,
+                                          lose_after_);
     }
     if (h264_only_) {
       return nullptr;
     }
     auto decoder = builtin_->Create(env, format);
     if (decoder && format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0())) {
-      return std::make_unique<MacDecoder>(true, std::move(decoder),
+      return std::make_unique<MacDecoder>(DecodeCodec::kAv1, std::move(decoder),
                                           lose_after_);
     }
-    return TrackVp9Decoder(format, std::move(decoder));
+    if (decoder && format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0())) {
+      return std::make_unique<MacDecoder>(DecodeCodec::kVp9, std::move(decoder),
+                                          lose_after_);
+    }
+    return decoder;
   }
 
  private:

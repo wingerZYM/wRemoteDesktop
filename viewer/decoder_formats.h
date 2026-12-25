@@ -11,6 +11,19 @@ class VideoDecoder;
 
 namespace remote_desktop {
 
+enum class DecodeCodec { kH264, kAv1, kVp9 };
+
+constexpr const char* DecodeCodecName(DecodeCodec codec) {
+  switch (codec) {
+    case DecodeCodec::kH264:
+      return "H264";
+    case DecodeCodec::kAv1:
+      return "AV1";
+    case DecodeCodec::kVp9:
+      return "VP9";
+  }
+}
+
 enum class H264DecodeSupport { kUnavailable, kSoftware, kHardware };
 
 webrtc::SdpVideoFormat DesktopH264Format();
@@ -29,10 +42,10 @@ std::vector<webrtc::SdpVideoFormat> DesktopDecoderFormats(
     bool h264_only,
     int preference);
 
-// Leave the built-in decoder and its frame callbacks intact. Report the VP9
-// software path only when libvpx returns its first decoded picture.
-std::unique_ptr<webrtc::VideoDecoder> TrackVp9Decoder(
-    const webrtc::SdpVideoFormat& format,
+// Require a fresh keyframe on hardware failover and report the first
+// actual software picture. The caller supplies an AV1 or VP9 decoder.
+std::unique_ptr<webrtc::VideoDecoder> SoftwareFallbackDecoder(
+    DecodeCodec codec,
     std::unique_ptr<webrtc::VideoDecoder> decoder);
 
 }  // namespace remote_desktop

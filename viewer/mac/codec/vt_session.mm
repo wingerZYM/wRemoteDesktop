@@ -7,6 +7,9 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "media/base/video_color_space.h"
+#include "media/gpu/mac/vt_config_util.h"
+#include "remote_desktop/shared/vp9.h"
 #include "third_party/dav1d/libdav1d/include/dav1d/dav1d.h"
 #include "third_party/libgav1/src/src/obu_parser.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
@@ -15,6 +18,22 @@
 namespace remote_desktop {
 namespace {
 using base::apple::ScopedCFTypeRef;
+
+ScopedCFTypeRef<CMVideoFormatDescriptionRef> Vp9Format(
+    const webrtc::EncodedImage& image) {
+  auto header = Vp9PictureParser().Parse(image.data(), image.size());
+  if (!header || !header->is_keyframe) {
+    return ScopedCFTypeRef<CMVideoFormatDescriptionRef>();
+  }
+  auto extensions = media::CreateFormatExtensions(
+      kCMVideoCodecType_VP9, media::VP9PROFILE_PROFILE0, 8,
+      media::VideoColorSpace::REC709(), std::nullopt, std::nullopt);
+  ScopedCFTypeRef<CMVideoFormatDescriptionRef> format;
+  CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_VP9,
+                                 header->frame_width, header->frame_height,
+                                 extensions.get(), format.InitializeInto());
+  return format;
+}
 
 bool ValidSize(size_t w, size_t h) {
   // Bound the pixel allocation before passing stream dimensions to WebRTC.
@@ -149,8 +168,8 @@ ScopedCFTypeRef<CMVideoFormatDescriptionRef> MacVTDecodeSession::Av1Format(
   return format;
 }
 
-MacVTDecodeSession::MacVTDecodeSession(bool av1, bool hardware)
-    : av1_(av1), hardware_(hardware) {}
+MacVTDecodeSession::MacVTDecodeSession(DecodeCodec codec, bool hardware)
+    : codec_(codec), hardware_(hardware) {}
 
 MacVTDecodeSession::~MacVTDecodeSession() {
   if (session_) {
@@ -158,8 +177,16 @@ MacVTDecodeSession::~MacVTDecodeSession() {
   }
 }
 bool MacVTDecodeSession::Supported() const {
-  return VTIsHardwareDecodeSupported(av1_ ? kCMVideoCodecType_AV1
-                                          : kCMVideoCodecType_H264);
+  if (codec_ == DecodeCodec::kVp9) {
+    static const bool supported = [] {
+      VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
+      return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9);
+    }();
+    return supported;
+  }
+  return VTIsHardwareDecodeSupported(codec_ == DecodeCodec::kAv1
+                                         ? kCMVideoCodecType_AV1
+                                         : kCMVideoCodecType_H264);
 }
 void MacVTDecodeSession::InvalidateForTesting() {
   if (session_) {
@@ -230,9 +257,10 @@ webrtc::scoped_refptr<webrtc::I420Buffer> MacVTDecodeSession::Decode(
   std::vector<uint8_t> avcc;
   const uint8_t* data = image.data();
   size_t size = image.size();
-  if (av1_) {
+  if (codec_ != DecodeCodec::kH264) {
     if (image.FrameType() == webrtc::VideoFrameType::kVideoFrameKey) {
-      format = Av1Format(image);
+      format =
+          codec_ == DecodeCodec::kVp9 ? Vp9Format(image) : Av1Format(image);
       if (!format) {
         return nullptr;
       }

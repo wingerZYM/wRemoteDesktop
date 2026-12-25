@@ -188,6 +188,8 @@ base::apple::ScopedCFTypeRef<CGImageRef> FrameImage(
         frame->size().width(), frame->size().height()];
   }
   ++_frameSerial;
+  remote_desktop::diagnostics::ReceivedFrame(
+      frame->size().width(), frame->size().height(), _frameSerial);
   _frame = webrtc::SharedDesktopFrame::Wrap(std::move(frame));
   _image = nil;
   _videoDirty = true;
@@ -605,7 +607,6 @@ class Window final : public ViewerWindow {
                  base::OnceClosure done) override {
     if (frame && frame->data() && !frame->size().is_empty() &&
         frame->stride() / 4 >= frame->size().width()) {
-      diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
       const auto size = frame->size();
       if (canvas_) {
         [canvas_ setDecodedFrame:std::move(frame)];

@@ -5,6 +5,7 @@
 
 #include "base/command_line.h"
 #include "remote_desktop/app/shell.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
@@ -65,6 +66,26 @@ TEST(HostLauncherTest, LostReceiptSurvivesExitUntilNewSession) {
   host.OnLine(next, "UPLOAD_SENT");
   EXPECT_TRUE(host.Finished(next, true));
   EXPECT_NE(host.status(), Id::kSaveUnconfirmed);
+}
+
+TEST(HostLauncherTest, FinalPerformanceSampleBelongsOnlyToStoppingAttempt) {
+  namespace ds = remote_desktop::diagnostics;
+  constexpr char sample[] =
+      R"(PERF_SAMPLE {"schema":1,"host":true,"interval_ms":150,)"
+      R"("elapsed_ms":1150,"encoded":3,"encoder_fallback":"timeout"})";
+  HostLauncher host(HostLauncher::Platform::kWindows);
+  const auto first = host.Start().value();
+  ASSERT_TRUE(host.Stop());
+  EXPECT_FALSE(host.OnLine(first, sample));
+  EXPECT_FALSE(host.OnLine(first, "READY 111111111111"));
+  EXPECT_TRUE(host.code().empty());
+  host.Finished(first, true);
+  ASSERT_EQ(ds::Read().performance_samples.size(), 1u);
+  EXPECT_TRUE(ds::Read().ended);
+  const auto next = host.Start().value();
+  EXPECT_FALSE(host.OnLine(first, sample));
+  EXPECT_TRUE(ds::Read().performance_samples.empty());
+  host.Finished(next, false);
 }
 
 TEST(HostLauncherTest, StopAndRenew) {

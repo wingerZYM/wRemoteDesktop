@@ -90,13 +90,17 @@ struct Window {
         version_font = nullptr;
   UINT dpi = 96;
   diagnostics::Snapshot snapshot;
+  ConnectionView last_connection;
   diagnostics::Bundle bundle;
   std::unique_ptr<ExportJob> job;
   Microsoft::WRL::ComPtr<IFileSaveDialog> picker;
   l10n::Language language = l10n::EffectiveLanguage();
   std::string content;
   Window(HWND owner_value, Page page_value)
-      : owner(owner_value), page(page_value), snapshot(diagnostics::Read()) {
+      : owner(owner_value), page(page_value) {
+    if (page == Page::kDiagnostics) {
+      snapshot = diagnostics::Read();
+    }
     icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_WRD_APP));
   }
   ~Window() {
@@ -460,6 +464,37 @@ struct Window {
     status_message = id;
     SetWindowTextW(Child(kStatus), Wide(id));
   }
+  // The one-second timer updates data only. Rewriting the window title,
+  // moving every control and invalidating the parent makes the whole panel
+  // flash even when just the elapsed time has changed.
+  void RefreshConnection() {
+    const auto current = diagnostics::Read();
+    auto view = PresentConnection(current);
+    auto update = [&](int id, const std::string& text,
+                      const std::string& previous) {
+      if (text != previous) {
+        SetWindowTextW(Child(id), base::UTF8ToWide(text).c_str());
+      }
+    };
+    update(kHeadline, view.state, last_connection.state);
+    update(kSubhead, view.note, last_connection.note);
+    update(kDuration, view.duration, last_connection.duration);
+    for (int i = 0; i < 9; ++i) {
+      const int id = kFacts + i * 3;
+      const auto& row = i < 4 ? view.network.at(i) : view.video.at(i - 4);
+      const auto& old = i < 4 ? last_connection.network.at(i)
+                              : last_connection.video.at(i - 4);
+      update(id, row.label, old.label);
+      update(id + 1, row.value, old.value);
+      if (i >= 4) {
+        update(id + 2, row.detail, old.detail);
+      }
+    }
+    last_connection = std::move(view);
+    if (expanded) {
+      SetContent(ConnectionText(current));
+    }
+  }
   void Refresh() {
     if (page != Page::kConnection && page != Page::kAbout) {
       Status(status_message);
@@ -503,20 +538,7 @@ struct Window {
       return;
     }
     if (page == Page::kConnection) {
-      auto view = PresentConnection(diagnostics::Read());
-      SetWindowTextW(Child(kHeadline), base::UTF8ToWide(view.state).c_str());
-      SetWindowTextW(Child(kSubhead), base::UTF8ToWide(view.note).c_str());
-      SetWindowTextW(Child(kDuration), base::UTF8ToWide(view.duration).c_str());
       SetWindowTextW(Child(kGroup), Wide(Id::kVideoAcceleration));
-      for (int i = 0; i < 9; ++i) {
-        const auto& f = i < 4 ? view.network.at(i) : view.video.at(i - 4);
-        SetWindowTextW(Child(kFacts + i * 3),
-                       base::UTF8ToWide(f.label).c_str());
-        SetWindowTextW(Child(kFacts + i * 3 + 1),
-                       base::UTF8ToWide(f.value).c_str());
-        SetWindowTextW(Child(kFacts + i * 3 + 2),
-                       base::UTF8ToWide(f.detail).c_str());
-      }
     } else if (page == Page::kDiagnostics) {
       for (auto [id, text] : {std::pair{kHeadline, Id::kDiagnosticScope},
                               {kSubhead, Id::kDiagnosticLocalOnly},
@@ -534,10 +556,11 @@ struct Window {
                                                      : Id::kPreviewExport);
     SetWindowTextW(Child(kMore), disclosure.c_str());
     Layout();
-    std::string next;
     if (page == Page::kConnection) {
-      next = ConnectionText(diagnostics::Read());
+      RefreshConnection();
+      return;
     }
+    std::string next;
     if (page == Page::kLicenses) {
       next = NoticeText(selected);
     }
@@ -557,26 +580,48 @@ struct Window {
       names += "\r\n" + std::string(l10n::Tr(Id::kPreviewMatches));
       SetWindowTextW(Child(kHint), base::UTF8ToWide(names).c_str());
     }
-    if (next != content) {
-      content = std::move(next);
-      std::string crlf;
-      for (char c : content) {
-        if (c == '\n') {
-          crlf += '\r';
-        }
-        crlf += c;
-      }
-      auto first_line =
-          SendMessageW(Child(kText), EM_GETFIRSTVISIBLELINE, 0, 0);
-      SetWindowTextW(Child(kText), base::UTF8ToWide(crlf).c_str());
-      SendMessageW(Child(kText), EM_LINESCROLL, 0, first_line);
-    }
+    SetContent(std::move(next));
     if (job && job->ready()) {
       Status(job->result() ? Id::kArchiveSaved : Id::kArchiveFailed);
       job.reset();
       EnableWindow(Child(kSave), TRUE);
       EnableWindow(Child(kSession), snapshot.has_session);
       EnableWindow(Child(kEvents), TRUE);
+    }
+  }
+  void SetContent(std::string next) {
+    if (next == content) {
+      return;
+    }
+    content = std::move(next);
+    std::string crlf;
+    for (char c : content) {
+      if (c == '\n') {
+        crlf += '\r';
+      }
+      crlf += c;
+    }
+    HWND edit = Child(kText);
+    const auto first = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    // WM_SETTEXT resets the viewport and selection. Do not display the
+    // intermediate scroll to the top or enable redraw on a hidden EDIT.
+    const bool live = page == Page::kConnection && IsWindowVisible(edit);
+    DWORD start = 0, end = 0;
+    if (live) {
+      SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start),
+                   reinterpret_cast<LPARAM>(&end));
+      SendMessageW(edit, WM_SETREDRAW, FALSE, 0);
+    }
+    SetWindowTextW(edit, base::UTF8ToWide(crlf).c_str());
+    if (live) {
+      SendMessageW(edit, EM_SETSEL, start, end);
+    }
+    const auto current = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    SendMessageW(edit, EM_LINESCROLL, 0, first - current);
+    if (live) {
+      SendMessageW(edit, WM_SETREDRAW, TRUE, 0);
+      RedrawWindow(edit, nullptr, nullptr,
+                   RDW_INVALIDATE | RDW_FRAME | RDW_ERASE);
     }
   }
   void Save() {
@@ -737,10 +782,11 @@ struct Window {
     if (msg == WM_TIMER) {
       l10n::RefreshLanguage();
       if (self->language != l10n::EffectiveLanguage() ||
-          self->page == Page::kConnection ||
           (self->job && self->job->ready())) {
         self->language = l10n::EffectiveLanguage();
         self->Refresh();
+      } else if (self->page == Page::kConnection) {
+        self->RefreshConnection();
       }
       if (self->stop) {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -750,10 +796,15 @@ struct Window {
     if (msg == WM_COMMAND) {
       switch (LOWORD(wp)) {
         case kCopy:
-          Clipboard(hwnd, base::UTF8ToWide(self->page == Page::kAbout
-                                               ? diagnostics::VersionInfo(
-                                                     diagnostics::Read().host)
-                                               : self->content));
+          if (self->page == Page::kConnection && !self->expanded) {
+            Clipboard(hwnd,
+                      base::UTF8ToWide(ConnectionText(diagnostics::Read())));
+          } else if (self->page == Page::kAbout) {
+            Clipboard(hwnd, base::UTF8ToWide(diagnostics::VersionInfo(
+                                diagnostics::Read().host)));
+          } else {
+            Clipboard(hwnd, base::UTF8ToWide(self->content));
+          }
           break;
         case kLicense:
           Show(self->owner, Page::kLicenses);

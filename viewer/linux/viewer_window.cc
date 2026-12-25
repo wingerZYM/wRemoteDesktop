@@ -226,7 +226,8 @@ class Window final : public ViewerWindow {
   void DrawFrame(std::unique_ptr<webrtc::DesktopFrame> frame,
                  base::OnceClosure done) override {
     if (frame && frame->data() && !frame->size().is_empty()) {
-      diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
+      diagnostics::ReceivedFrame(frame->size().width(), frame->size().height(),
+                                 frame_serial_ + 1);
       if (resolution_ && (!frame_ || !frame_->size().equals(frame->size()))) {
         const std::string size = std::to_string(frame->size().width()) + " × " +
                                  std::to_string(frame->size().height());

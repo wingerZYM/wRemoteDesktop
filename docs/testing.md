@@ -53,6 +53,14 @@ python3 -B remote_desktop/tests/run_gtests.py --bin "$D" --suite quick --suite u
 
 真实桌面短测关注窗口是否可见、焦点、输入和停止。只有需要证明操作系统行为时才安排真实计时，保留当次原始时间戳。一次真实场景足以说明的行为不按所有语言、协议和角色重复等待。模拟结果不能写成签名、实体输入、授权、真实时间或网络实测。
 
+### 短时性能诊断
+
+在匹配的 Chromium src 下使用测试目录中的 `diagnostics_test`、`viewer_launcher_test` 和 `host_launcher_test`，Windows 加 `.exe`。仅复核本项时分别使用 `--gtest_filter='PerformanceTest.*:DiagnosticsTest.RouteSwitch*'`、`--gtest_filter='ViewerLauncherTest.KeepsShortHistory*'` 和 `--gtest_filter='HostLauncherTest.FinalPerformance*'`。
+
+[性能 GTest](../tests/diagnostics_performance_test.cc) 同步推进墙钟和单调时钟，覆盖回传先后顺序、无匹配及重复绘制、按秒汇总、排队与采集等待、静止和积压、路径变化、回退报告新旧、会话结束、敏感字段过滤和 ZIP 选择。启动器用例核对停止期间最后一段仍可导出，下一场拒绝旧进程迟到数据。指标含义见[短时性能记录](support-menu.md#短时性能记录)。这些用例验证计时与归档逻辑，实际流畅度仍需对应场景的诊断。
+
+[逐帧统计 GTest](../tests/viewer_video_stats_test.cc) 使用内存消息管道和 Chromium 的真实统计解码器，验证通道早到、晚到、切屏、移除、关闭以及同名旧通道。共享通道只转交当前屏幕的统计，不根据相邻时间猜测输入回执。Windows 的 [Viewer 菜单 GTest](../tests/viewer_menu_test.cc) 在独立桌面展开原生菜单，要求外层消息循环在菜单关闭前能连续触发三次重绘，回车仍能选择菜单项。两者均已纳入对应平台的快速套件，可单独运行 `viewer_video_stats_test` 和 `viewer_menu_test.exe`。
+
 ### GTest 发布证据重放
 
 从本仓库根执行。使用独立保管的清单摘要和对应的原始证据。没有补充材料时省略 `--closeout` 和 `--review`。有明确批准的逐包延期时才提供 `--approvals`。
@@ -645,7 +653,7 @@ done
 python3 -B tests/session_report.py "$logs"/*.jsonl
 ```
 
-- `--prefer-codec h264`、`av1` 或 `vp9` 写入 Viewer 临时偏好。对照实际编码时必须核对 `codec` 和 `backend`，协商成其他格式的场次只作回退记录。中继用例指定 `vp9` 时要求 Host 输出 VP9、后端为 libvpx，且 Viewer 报告成功解码（`vp9_decoded=true`）。显式 `--h264-only` 仍优先。VP9 走软件路径，不要求硬编失败记录。
+- `--prefer-codec h264`、`av1` 或 `vp9` 写入 Viewer 临时偏好。对照实际编码时必须核对 `codec` 和 `backend`，协商成其他格式的场次只作回退记录。中继用例指定 `vp9` 时要求 Host 输出 VP9，Viewer 报告首张解码画面（`vp9_decoded=true`）。分别记录编码后端与 `vp9_decoder`。旧记录只在明确为 libvpx 时沿用。显式 `--h264-only` 仍优先。
 - 默认与显式关闭自适应时，逐样本检查连接和 Sender 上限，取信令上限、已配置的接收上限及 TCP 的 5.5 Mbit/s 上限中的最小值。UDP 不套用 TCP 上限。限速值与实测吞吐量分别记录。
 - 在具备硬编的机器上加 `--expect-hardware vea` 或 `--expect-hardware native`，要求对应路径确实编码出帧。在硬编不可用的对照组加 `--expect-software`，要求同一编码格式有软件回退原因和软件编码出帧记录。`fallback.vea` 表示从 VEA 尝试原生后端，单有这条记录无法证明已切换到软件。中断测试只等待首帧和通道建立，不与后端断言合用。
 
@@ -1218,6 +1226,23 @@ WRD_TEST_VIEWER_FOCUS=1 ./mac_conversation_panel_test
 
 Linux 和 macOS 的 Host 及离屏测试默认使用 `WRD_HOST_ENCODER=auto`。设置为 `vea` 可跳过原生兼容路径，设置为 `native` 可跳过 Chromium VEA。两种模式都保留同格式软件回退。用 `VIDEO_ENCODER_PATH` 确认实际硬编出帧，用 `VIDEO_VEA_FALLBACK` 和 `VIDEO_ENCODER_FALLBACK` 区分重试原生硬编和切到软编。
 
+### VP9 硬件加速定向回归
+
+Apple Silicon 可通过 SSH 在无图形桌面的环境验证编解码。使用 `--platform mac-arm64`，同时构建下面两项测试。Linux 交叉构建的独立测试程序可能在 `strip` 后失去有效签名。对最终测试副本使用 `rcodesign sign -C /dev/null <副本路径>` 做临时签名，再核对传输前后的 SHA-256。在 Mac 上对每份副本执行 `codesign --verify --strict <副本路径>` 后运行。保留原始构建文件，结束后清理远端临时目录。
+
+```sh
+arch -arm64 ./codec_acceleration_test --require-vp9-decoder
+arch -arm64 ./mac_host_codec_test --check-vpx --continuous
+```
+
+这两条命令用于已知支持 VP9 硬解的设备。连续 90 帧的实际路径以 `VERIFIED codec=VP9` 的硬解、软解和关键帧请求计数为准。无界面运行只能验证编解码和选码逻辑。
+
+用 `--profile test --test-target codec_acceleration_test` 构建并单独运行 `codec_acceleration_test`。无须桌面、网络或共享授权。只验证 VP9 可用 `--gtest_filter=CodecAccelerationTest.Vp9*`。对已确认支持的方向，在 `CodecAccelerationTest.Vp9` 加 `--require-vp9-encoder` 或 `--require-vp9-decoder`，发生软件回退即失败。故障注入只验证恢复逻辑，不能作为硬件成功的证据。
+
+`CODEC_SAMPLE` 使用相同的 1280×720 合成滚动图案，60 帧，30 fps 时间戳，码率请求从 4 降至 2 Mbit/s。进程 CPU 毫秒/帧包括编码与解码。延迟从提交编码到解码回调完成，不含画面生成、回读评分、网络和屏幕呈现。报告平均亮度 PSNR 和压缩载荷总字节。数据只用于同机同负载对比，不能推断实际公网响应时间。硬件路径须核实 `VIDEO_ENCODER_PATH` 和首张图像的 `VIDEO_DECODER`，硬编与硬解分开记录。
+
+### 平台编解码回归
+
 在 `linux_host_codec_test` 或 `mac_host_codec_test` 后加 `--continuous` 验证 AV1 和 H.264 各 90 帧。另跑一次 `--check-vpx --continuous`，通过 Host 和 Viewer 的格式列表与编解码工厂，验证 VP8、VP9 Profile 0 各 90 帧的关键帧、差分帧、RTP 时间戳、像素和中途变更目标码率。同一测试程序中的 `DecoderFormatsTest` 核对自动排序、VP9 Profile 0 优先、缺少该格式时的回退和显式 H.264 限制。上述测试不经过网络协商，不用于比较性能。单独加 `--check-encoder-retry` 模拟 H.264 硬编出错、超时和迟到回调，验证原帧重试及软件关键帧恢复。Linux 验收脚本的 `--av1`、`--h264` 可分别指定 `hardware`、`vea`、`native` 或 `software`。例如 `python3 tests/verify_linux_host_codecs.py <测试程序路径> --av1 software --h264 vea` 要求 AV1 软编、H.264 通过 VEA 硬编。
 
 - **Windows** · `windows_h264_test.exe --require-viewer-hardware` 检查 AV1、H.264 连续解码、像素和回退。另在隐藏测试桌面运行 `windows_h264_test.exe --require-av1-hardware`。退出码 2 并提示无兼容配置时，记录当前环境无法创建 1280×720、30 fps 的 AV1 VEA，换设备再测。退出码 0 且有 `PASS strict AV1 GPU first frame and midstream fallback` 才可计入硬编首帧、注入报错与超时后的同格式软编回退及解码。真实故障后的端到端恢复另验。
@@ -1252,9 +1277,13 @@ python3 tests/replay_video.py diagnostics.zip --expect-limit-bps 5500000 > repla
 | 层次 | 核对方法 |
 | --- | --- |
 | 连接与 Sender | `limit_bps`、`limit_ok` 对应连接写入。`sender_count`、`sender_failures` 统计本轮连接设置以来的视频 Sender 写入次数和失败次数。`sender_limit_bps`、`sender_ok` 对应最后一次写入。 |
-| 编码 | 对齐 `requested_video_bps`、`adjusted_video_bps`、`encoder_request_bps` 和 `encoded_bps`。前两项来自 WebRTC 的 SetRates。后两项分别是最近编码请求和本区间的实际编码产出。VP9 的请求记录在 Chromium VPX 码率过滤之前，内部目标可能不同。检查 `encoder_path` 与 `encoder_backend`。 |
+| 编码 | 对齐 `requested_video_bps`、`adjusted_video_bps`、`encoder_request_bps` 和 `encoded_bps`。前两项来自 WebRTC 的 SetRates。后两项分别是最近编码请求和本区间的实际编码产出。VP9 软件路径的请求记录在 Chromium VPX 码率过滤之前，内部目标可能不同。检查 `encoder_path` 与 `encoder_backend`。 |
 | 发网 | 本项目的两条 WebRTC 基线已把 RTX 负载合入发送字节。先减去重传得到首传。`retry_pct` 的分母为首传和重传之和，零流量时留空。RTP 负载不含音频、包头和 TURN 开销。 |
 | 分段 | `baseline` 表示建立基准或样本不可比较。`idle` 表示区间内无编码帧且无 RTP 负载。其余有效区间标为 `active`。缺少 RTT 或带宽估计时留空。离线回放不改变连接上限。 |
+
+### Windows 连接信息刷新
+
+从对应 Chromium src 运行 `python3 -B remote_desktop/tools/build.py --src-root . --profile test --platform win-x64 --test-target win_support_test`。在隔离的 Windows 桌面运行 `win_support_test.exe --gtest_repeat=10`。测试用临时配置打开原生连接信息窗口，只观察本进程的窗口线程。模拟中继与直连切换，检查定时刷新不重写固定标签、不移动控件，收起时不写详情，展开时内容更新且保留选区和首个可见行。另核对结束后的稳定快照与语言切换。结果只反映窗口刷新行为，不能代替会话帧率或键鼠延迟实测。
 
 ### Windows Viewer 硬解和绘制
 

@@ -116,7 +116,7 @@ void RemotingClient::BindSelectedDisplay() {
   if (display_changed_)
     display_changed_.Run();
   if (connection_) {
-    static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->SelectDisplay(displays_.stream());
+    static_cast<protocol::ViewerConnectionToHost*>(connection_.get())->SelectDisplay(displays_.stream(), displays_.selected());
   }""")
 impl = replace_once(impl, '"remoting/protocol/webrtc_connection_to_host.h"', '"viewer_connection.h"')
 impl = replace_once(impl, "std::make_unique<protocol::WebrtcConnectionToHost>()",
@@ -280,6 +280,34 @@ void remoting::RemotingClient::PollVideoFeedback(bool visible, remote_desktop::Q
 # statistics channel arrives. Bind the renderer to the chosen stream even if
 # media and layout arrive in the opposite order.
 protocol = source.parents[1] / "protocol"
+# Keep the upstream event channel and timestamp unchanged. Record its exact
+# local timestamp after classification, never the key, text or coordinates.
+def adapt_dispatcher(text):
+    return text.replace("ClientEventDispatcher", "ViewerEventDispatcher").replace(
+        '"remoting/protocol/client_event_dispatcher.h"', '"viewer_event_dispatcher.h"')
+
+
+dispatcher_h = adapt_dispatcher((protocol / "client_event_dispatcher.h").read_text())
+(output / "viewer_event_dispatcher.h").write_text(dispatcher_h.replace(
+    "REMOTING_PROTOCOL_CLIENT_EVENT_DISPATCHER_H_", "WRD_VIEWER_EVENT_DISPATCHER_H_"))
+dispatcher = adapt_dispatcher((protocol / "client_event_dispatcher.cc").read_text())
+dispatcher = replace_once(dispatcher, "  message.mutable_key_event()->CopyFrom(event);", """
+  message.mutable_key_event()->CopyFrom(event);
+  remote_desktop::diagnostics::InputSent(
+      remote_desktop::diagnostics::InputKind::kKey,
+      base::TimeTicks::FromInternalValue(message.timestamp()));""")
+dispatcher = replace_once(dispatcher, "  message.mutable_mouse_event()->CopyFrom(event);", """
+  message.mutable_mouse_event()->CopyFrom(event);
+  using remote_desktop::diagnostics::InputKind;
+  const bool wheel = event.has_wheel_delta_x() || event.has_wheel_delta_y() ||
+                     event.has_wheel_ticks_x() || event.has_wheel_ticks_y();
+  remote_desktop::diagnostics::InputSent(
+      event.has_button() ? InputKind::kClick :
+      wheel ? InputKind::kWheel : InputKind::kMove,
+      base::TimeTicks::FromInternalValue(message.timestamp()));""")
+(output / "viewer_event_dispatcher.cc").write_text(
+    '#include "remote_desktop/shared/diagnostics.h"\n' + dispatcher)
+
 # Opus may switch between mono and stereo within a single track. The 138
 # adapter rejects mono before the platform player can handle it.
 sink_name = "WebrtcAudioSinkAdapter"
@@ -298,8 +326,9 @@ sink = replace_once(sink, "audio_packet->set_channels(AudioPacket::CHANNELS_STER
 h = (protocol / "webrtc_connection_to_host.h").read_text().replace("WebrtcConnectionToHost", "ViewerConnectionToHost")
 h = h.replace("REMOTING_PROTOCOL_WEBRTC_CONNECTION_TO_HOST_H_", "REMOTE_DESKTOP_VIEWER_VIEWER_CONNECTION_H_")
 h = replace_once(h, "#include <memory>", "#include <map>\n#include <memory>")
-h = replace_once(h, "  ViewerConnectionToHost();", "  ViewerConnectionToHost();\n  void SelectDisplay(const std::string& label);")
+h = replace_once(h, "  ViewerConnectionToHost();", "  ViewerConnectionToHost();\n  void SelectDisplay(const std::string& label, std::optional<int64_t> screen);")
 h = replace_once(h, "  std::unique_ptr<WebrtcVideoRendererAdapter> video_adapter_;", """  std::string selected_label_;
+  remote_desktop::ViewerVideoStats video_stats_;
   std::map<std::string, webrtc::scoped_refptr<webrtc::MediaStreamInterface>> streams_;
   std::unique_ptr<WebrtcVideoRendererAdapter> video_adapter_;""")
 h = replace_once(h, "  ViewerConnectionToHost();",
@@ -334,8 +363,9 @@ h = replace_once(h, "  State state_ = INITIALIZING;", """  remote_desktop::Uploa
 h = '#include "remote_desktop/shared/conversation.h"\n#include "remote_desktop/shared/upload.h"\n' + h
 h = '#include "build/build_config.h"\n#if BUILDFLAG(IS_WIN)\n#include "remote_desktop/viewer/win/video_feedback.h"\n#endif\n' + h
 h = '#include "remote_desktop/shared/adaptive_video.h"\n#include "base/timer/timer.h"\n' + h
-if native_video:
-    h = h.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter")
+h = '#include "remote_desktop/viewer/video_stats.h"\n' + h
+h = h.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter")
+h = adapt_dispatcher(h)
 (output / "viewer_connection.h").write_text(h.replace(sink_name, viewer_sink))
 cc = (protocol / "webrtc_connection_to_host.cc").read_text().replace("WebrtcConnectionToHost", "ViewerConnectionToHost")
 cc = replace_once(cc, '"remoting/protocol/webrtc_connection_to_host.h"', '"viewer_connection.h"')
@@ -432,16 +462,19 @@ void ViewerConnectionToHost::SendVideoRates() {
   host_stub()->ControlPeerConnection(rates);
 }""")
 cc = replace_once(cc, """    GetOrCreateVideoAdapter(video_stream_label)
-        ->SetVideoStatsChannel(std::move(pipe));""", """    if (!selected_label_.empty() && video_stream_label == selected_label_) {
-      GetOrCreateVideoAdapter(video_stream_label)->SetVideoStatsChannel(std::move(pipe));
-    }""")
+        ->SetVideoStatsChannel(std::move(pipe));""", """    video_stats_.Open(video_stream_label, std::move(pipe));""")
+cc = replace_once(cc, "        std::make_unique<WebrtcVideoRendererAdapter>(label, video_renderer_);", """
+        std::make_unique<WebrtcVideoRendererAdapter>(label, video_renderer_);
+    video_adapter_->BindVideoStats(&video_stats_);""")
 cc = replace_once(cc, "    GetOrCreateVideoAdapter(stream->id())->SetMediaStream(stream);", """    streams_[stream->id()] = stream;
     if (stream->id() == selected_label_) {
       GetOrCreateVideoAdapter(selected_label_)->SetMediaStream(stream);
     }""")
 cc = replace_once(cc, "  if (video_adapter_ && video_adapter_->label() == stream->id()) {", """  streams_.erase(stream->id());
   if (video_adapter_ && video_adapter_->label() == stream->id()) {""")
-cc = replace_once(cc, "void ViewerConnectionToHost::CloseChannels() {", """void ViewerConnectionToHost::SelectDisplay(const std::string& label) {
+cc = replace_once(cc, "void ViewerConnectionToHost::CloseChannels() {", """void ViewerConnectionToHost::SelectDisplay(
+    const std::string& label, std::optional<int64_t> screen) {
+  video_stats_.Select(label, screen);
   video_adapter_.reset();
 #if BUILDFLAG(IS_WIN)
   feedback_.Reset();
@@ -505,22 +538,49 @@ cc = replace_once(cc, '"remoting/protocol/webrtc_audio_sink_adapter.h"', '"viewe
 
 cc = replace_once(cc, "void ViewerConnectionToHost::CloseChannels() {", """void ViewerConnectionToHost::CloseChannels() {
   route_timer_.Stop();
+  video_stats_.Close();
 #if BUILDFLAG(IS_WIN)
   feedback_.Reset();
 #endif
   route_enabled_ = false;""")
-if native_video:
-    # Keep the upstream frame stats and completion callbacks. Skip the CPU
-    # allocation, conversion and task hop only for our D3D11 decoder buffers.
-    def adapt_video(text):
-        return text.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter").replace(
-            '"remoting/protocol/webrtc_video_renderer_adapter.h"', '"viewer_video_adapter.h"')
+# Keep Chromium's per-renderer RTP matching, but keep the Host's single
+# dispatcher alive independently of media arrival and display changes.
+def adapt_video(text):
+    return text.replace("WebrtcVideoRendererAdapter", "ViewerVideoAdapter").replace(
+        '"remoting/protocol/webrtc_video_renderer_adapter.h"', '"viewer_video_adapter.h"')
 
-    cc = adapt_video(cc)
-    vheader = adapt_video((protocol / "webrtc_video_renderer_adapter.h").read_text())
-    (output / "viewer_video_adapter.h").write_text(vheader.replace(
-        "REMOTING_PROTOCOL_WEBRTC_VIDEO_RENDERER_ADAPTER_H_", "WRD_VIEWER_VIDEO_ADAPTER_H_"))
-    video = adapt_video((protocol / "webrtc_video_renderer_adapter.cc").read_text())
+
+cc = adapt_video(cc)
+vheader = adapt_video((protocol / "webrtc_video_renderer_adapter.h").read_text())
+vheader = '#include "remote_desktop/viewer/video_stats.h"\n' + vheader
+vheader = replace_once(vheader, "void SetVideoStatsChannel(std::unique_ptr<MessagePipe> message_pipe);",
+                       "void BindVideoStats(remote_desktop::ViewerVideoStats* channel);")
+vheader = replace_once(vheader, "std::unique_ptr<ClientVideoStatsDispatcher> video_stats_dispatcher_;",
+                       "raw_ptr<remote_desktop::ViewerVideoStats> video_stats_dispatcher_ = nullptr;")
+(output / "viewer_video_adapter.h").write_text(vheader.replace(
+    "REMOTING_PROTOCOL_WEBRTC_VIDEO_RENDERER_ADAPTER_H_", "WRD_VIEWER_VIDEO_ADAPTER_H_"))
+video = adapt_video((protocol / "webrtc_video_renderer_adapter.cc").read_text())
+video = replace_once(video, """void ViewerVideoAdapter::SetVideoStatsChannel(
+    std::unique_ptr<MessagePipe> message_pipe) {
+  // Expect that the host also creates video_stats data channel.
+  video_stats_dispatcher_ =
+      std::make_unique<ClientVideoStatsDispatcher>(label_, this);
+  video_stats_dispatcher_->Init(std::move(message_pipe), this);
+}""", """void ViewerVideoAdapter::BindVideoStats(
+    remote_desktop::ViewerVideoStats* channel) {
+  video_stats_dispatcher_ = channel;
+  channel->Bind(weak_factory_.GetWeakPtr());
+}""")
+# A burst of unmatched frames must not shut down stats for the whole session.
+for side in ("host", "client"):
+    queue = side + "_stats_queue_"
+    start = video.index("    if (" + queue + ".size() > kMaxQueuedStats)")
+    end = video.index("    " + queue + ".emplace_back", start)
+    video = replace_once(video, video[start:end],
+                         f"    if ({queue}.size() >= kMaxQueuedStats) {{\n"
+                         f"      {queue}.pop_front();\n    }}\n")
+if native_video:
+    # Skip the CPU conversion and task hop only for our D3D11 decoder buffers.
     video = '#include "remote_desktop/viewer/win/h264/native_frame.h"\n' + video
     video = replace_once(video, "  stats->time_received = time_received;", """
   stats->time_received = time_received;
@@ -528,7 +588,8 @@ if native_video:
     DrawFrame(rtp_timestamp, std::move(stats), std::move(native));
     return;
   }""")
-    (output / "viewer_video_adapter.cc").write_text(video)
+(output / "viewer_video_adapter.cc").write_text(video)
+cc = adapt_dispatcher(cc)
 (output / "viewer_connection.cc").write_text(cc.replace(sink_name, viewer_sink))
 
 
@@ -547,6 +608,11 @@ wrapper = replace_once(wrapper, '  return nullptr;\n}\n\n}  // namespace remotin
    public:
     void OnVideoFrameStats(const protocol::FrameStats& stats) override {
       const auto& h = stats.host_stats;
+      if (h.frame_size > 0 && !h.latest_event_timestamp.is_null()) {
+        remote_desktop::diagnostics::InputEcho(
+            h.latest_event_timestamp, stats.client_stats.time_decoded,
+            stats.client_stats.time_rendered, h.capture_pending_delay);
+      }
       remote_desktop::diagnostics::VideoTiming(h.frame_size,
           h.rtt_estimate.InMillisecondsF(), h.capture_delay.InMillisecondsF(),
           h.encode_delay.InMillisecondsF());

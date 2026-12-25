@@ -205,9 +205,16 @@ def exercise(Gtk, args, state, mode, tag):
         elif args.prefer_codec == "vp9":
             assert codec == "VP9"
         if codec == "VP9" and (args.prefer_codec == "vp9" or args.expect_software):
-            assert rows[-1].get("encoder_backend") == "libvpx"
-            assert "VIDEO_DECODER codec=VP9 backend=libvpx" in viewer.status
-            evidence["vp9_decoded"] = True
+            backend = rows[-1].get("encoder_backend")
+            assert backend in ("hardware", "libvpx")
+            if backend == "hardware":
+                assert rows[-1].get("encoder_path") in ("vea", "native")
+            if args.expect_software:
+                assert backend == "libvpx"
+            decoded = [line.split("backend=", 1)[1].split()[0] for line in viewer.status
+                       if line.startswith("VIDEO_DECODER codec=VP9 backend=")]
+            assert decoded and decoded[-1] in ("libvpx", "VA-API", "D3D11", "VideoToolbox-hardware")
+            evidence.update(vp9_decoded=True, vp9_decoder=decoded[-1])
         fallback = {}
         for field, prefix in (("vea", "VIDEO_VEA_FALLBACK"), ("encoder", "VIDEO_ENCODER_FALLBACK")):
             for line in host.status:

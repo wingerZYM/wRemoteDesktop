@@ -10,6 +10,7 @@
 #include "base/files/file_path.h"
 #include "base/time/time.h"
 #include "remote_desktop/shared/h264_observation.h"
+#include "remote_desktop/shared/interaction_timing.h"
 #include "remote_desktop/shared/video_sample.h"
 
 namespace remote_desktop {
@@ -45,6 +46,7 @@ struct Snapshot {
   std::map<std::string, std::string> fields;
   std::vector<Event> events;
   std::deque<VideoRecord> video_samples;
+  std::deque<VideoRecord> performance_samples;
 };
 struct Bundle {
   Bundle();
@@ -75,7 +77,15 @@ void VideoViewportSample(int desktop_w,
                          double scale_ms);
 void WebrtcVideoRate(uint32_t target_bps, uint32_t adjusted_bps);
 void VideoToolboxRate(int applied_bps);
-void ReceivedFrame(int width, int height);
+// Separate launcher IPC only. Never included in PeerSnapshot.
+std::string TakePerformanceSample();
+void InputQueueDelay(bool keyboard, uint32_t ms);
+void InputSent(InputKind kind, base::TimeTicks sent);
+void InputEcho(base::TimeTicks sent,
+               base::TimeTicks draw_start,
+               base::TimeTicks draw_done,
+               base::TimeDelta capture_wait = base::TimeDelta::Max());
+void ReceivedFrame(int width, int height, uint64_t serial = 0);
 void PaintedFrame(std::string_view renderer, uint64_t serial);
 void EncodedFrame(size_t bytes,
                   int width,
