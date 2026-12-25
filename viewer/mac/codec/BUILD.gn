@@ -9,6 +9,9 @@ source_set("decoder") {
   ]
   deps = [
     "//base",
+    "//media",
+    # Exposes the Chromium GPU format helpers through a public dependency.
+    "//media/mojo/services",
     "//remote_desktop/viewer:decoder_formats",
     "//remote_desktop/shared:runtime",
     "//third_party/dav1d",

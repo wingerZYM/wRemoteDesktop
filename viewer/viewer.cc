@@ -74,9 +74,8 @@ int remote_desktop::RunViewer(std::string invitation) {
     clipboard = std::make_unique<SessionClipboard>(client);
   client.AddObserver(window.get());
   base::RepeatingTimer diagnostics_timer;
-  diagnostics_timer.Start(FROM_HERE, base::Seconds(1), base::BindRepeating([] {
-    auto line = diagnostics::WireSnapshot(); if (!line.empty()) Status(line);
-  }));
+  diagnostics_timer.Start(FROM_HERE, base::Seconds(1),
+                          base::BindRepeating(&ReportSessionDiagnostics));
   base::RepeatingTimer pump;
   pump.Start(FROM_HERE, base::Milliseconds(15),
              base::BindRepeating(
@@ -95,7 +94,7 @@ int remote_desktop::RunViewer(std::string invitation) {
   loop.Run();
   pump.Stop();
   diagnostics_timer.Stop();
-  Status(diagnostics::WireSnapshot());
+  ReportSessionDiagnostics();
   clipboard.reset();
   client.RemoveObserver(window.get());
   client.SetDisplayChangedCallback({});

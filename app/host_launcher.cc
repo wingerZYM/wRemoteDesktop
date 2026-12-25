@@ -91,12 +91,13 @@ void HostLauncher::LaunchFailed(Attempt attempt, Id reason) {
 }
 
 bool HostLauncher::OnLine(Attempt attempt, std::string_view line) {
-  if (state_ != State::kIdle && attempt == attempt_)
-    receipt_.Observe(line);
-  if (state_ != State::kRunning || attempt != attempt_) {
+  if (state_ == State::kIdle || attempt != attempt_) {
     return false;
   }
-  if (diagnostics::Import(line)) {
+  receipt_.Observe(line);
+  // The child flushes the final interval after Stop(). Keep it without
+  // letting late status lines change the UI or revive the previous code.
+  if (diagnostics::Import(line) || state_ != State::kRunning) {
     return false;
   }
   diagnostics::Observe(line);

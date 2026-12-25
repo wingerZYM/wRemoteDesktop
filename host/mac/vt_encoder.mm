@@ -18,6 +18,7 @@
 #include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/runtime.h"
 #include "third_party/dav1d/libdav1d/include/dav1d/dav1d.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
 
 namespace remote_desktop {
@@ -27,7 +28,9 @@ using base::apple::ScopedCFTypeRef;
 
 // AV1 in an ISOBMFF sample uses low-overhead OBUs. The sequence header may
 // live in av1C instead of in the keyframe; an RTP receiver needs it in-band.
-bool CopyAv1(CMSampleBufferRef sample, bool key, std::string& bytes) {
+bool CopyCompressedSample(CMSampleBufferRef sample,
+                          bool needs_av1_header,
+                          std::string& bytes) {
   auto block = CMSampleBufferGetDataBuffer(sample);
   const size_t length = block ? CMBlockBufferGetDataLength(block) : 0;
   if (!length || length > 32 * 1024 * 1024) {
@@ -37,7 +40,7 @@ bool CopyAv1(CMSampleBufferRef sample, bool key, std::string& bytes) {
   if (CMBlockBufferCopyDataBytes(block, 0, length, bytes.data()) != noErr) {
     return false;
   }
-  if (!key) {
+  if (!needs_av1_header) {
     return true;
   }
   Dav1dSequenceHeader header{};
@@ -99,8 +102,10 @@ class VTEncoder final : public Encoder {
         fps <= 0) {
       return false;
     }
-    const auto type = codec_ == webrtc::kVideoCodecAV1 ? kCMVideoCodecType_AV1
-                                                       : kCMVideoCodecType_H264;
+    const auto type = codec_ == webrtc::kVideoCodecVP9 ? kCMVideoCodecType_VP9
+                      : codec_ == webrtc::kVideoCodecAV1
+                          ? kCMVideoCodecType_AV1
+                          : kCMVideoCodecType_H264;
     NSDictionary* pixels = @{
       (__bridge id)
       kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
@@ -113,7 +118,7 @@ class VTEncoder final : public Encoder {
         nullptr, nullptr, nullptr, &raw);
     if (status != noErr) {
       Status(std::string("VIDEO_VT_CREATE codec=") +
-             (codec_ == webrtc::kVideoCodecAV1 ? "AV1" : "H264") +
+             (webrtc::CodecTypeToPayloadString(codec_)) +
              " osstatus=" + std::to_string(status));
       return false;
     }
@@ -313,10 +318,12 @@ class VTEncoder final : public Encoder {
         ![attachments.firstObject[(__bridge id)kCMSampleAttachmentKey_NotSync]
             boolValue];
     std::string bytes;
-    bool ok = codec_ == webrtc::kVideoCodecAV1
-                  ? CopyAv1(sample.get(), key, bytes)
-                  : media::video_toolbox::CopySampleBufferToAnnexBBuffer(
-                        media::VideoCodec::kH264, sample.get(), key, &bytes);
+    bool ok =
+        codec_ != webrtc::kVideoCodecH264
+            ? CopyCompressedSample(
+                  sample.get(), key && codec_ == webrtc::kVideoCodecAV1, bytes)
+            : media::video_toolbox::CopySampleBufferToAnnexBBuffer(
+                  media::VideoCodec::kH264, sample.get(), key, &bytes);
     if (!ok || bytes.empty()) {
       std::move(done_).Run(EncodeResult::UNKNOWN_ERROR, nullptr);
       return;

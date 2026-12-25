@@ -10,6 +10,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/no_destructor.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -46,6 +47,8 @@ using Dict = base::Value::Dict;
 constexpr size_t kMaxEvents = 2048;
 constexpr size_t kMaxVideoSamples = 900;
 constexpr std::string_view kVideoPrefix = "VIDEO_SAMPLE ";
+constexpr std::string_view kPerformancePrefix = "PERF_SAMPLE ";
+constexpr size_t kPerformanceSeconds = 60;
 constexpr size_t kMaxWire = 3072;
 constexpr size_t kMaxArchive = 10 * 1024 * 1024;
 constexpr std::string_view kEvents[] = {"STARTING",
@@ -160,9 +163,22 @@ struct SourceTiming {
 };
 constexpr int kMaxCaptureGapMs = 250;
 
+struct Fallback {
+  unsigned count = 0;
+  base::TimeTicks at;
+};
+struct Performance {
+  base::TimeTicks start;
+  base::TimeTicks interval;
+  InteractionTiming timing;
+  int encoded = 0;
+  Fallback encoder;
+  Fallback vea;
+};
 struct Store {
   base::Lock lock;
   Snapshot view;
+  Performance perf;
   std::deque<Sample> samples;
   base::TimeTicks began;
   base::TimeTicks peer_reported;
@@ -288,6 +304,12 @@ bool FieldAllowed(std::string_view key, std::string_view value, bool peer) {
                                             "severe",  "cooldown"};
     return !peer && Contains(reasons, value);
   }
+  if (key == "encoder_fallback_count" || key == "encoder_fallback_age_ms" ||
+      key == "vea_fallback_count" || key == "vea_fallback_age_ms") {
+    unsigned n;
+    return (!peer || !key.starts_with("vea_")) &&
+           base::StringToUint(value, &n) && base::NumberToString(n) == value;
+  }
   if (key == "encoder_path") {
     return !peer && (value == "vea" || value == "native");
   }
@@ -408,8 +430,16 @@ void AddSample(Store& s, Sample sample) {
     s.samples.pop_front();
   }
 }
-Snapshot ReadLocked(Store& s) {
-  Snapshot copy = s.view;
+// Periodic IPC and peer reports only need the current fields. Avoid copying
+// up to 15 minutes of archived rows on the session thread.
+Snapshot MetricsLocked(Store& s) {
+  Snapshot copy;
+  copy.host = s.view.host;
+  copy.ended = s.view.ended;
+  copy.has_session = s.view.has_session;
+  copy.started_ms = s.view.started_ms;
+  copy.captured_ms = s.view.captured_ms;
+  copy.fields = s.view.fields;
   if (!s.imported && !copy.ended && !s.peer_reported.is_null()) {
     copy.fields["peer_age_ms"] =
         Number((base::TimeTicks::Now() - s.peer_reported).InMillisecondsF());
@@ -419,6 +449,15 @@ Snapshot ReadLocked(Store& s) {
   }
   if (!s.imported && !copy.ended && copy.has_session) {
     const auto now = base::TimeTicks::Now();
+    auto fallback = [&](std::string prefix, const Fallback& record) {
+      if (record.count) {
+        copy.fields[prefix + "_count"] = base::NumberToString(record.count);
+        copy.fields[prefix + "_age_ms"] =
+            base::NumberToString((now - record.at).InMilliseconds());
+      }
+    };
+    fallback("encoder_fallback", s.perf.encoder);
+    fallback("vea_fallback", s.perf.vea);
     double seconds = std::clamp((now - s.began).InSecondsF(), 0.001, 5.0);
     double received = 0, painted = 0, encoded = 0, bytes = 0;
     for (const auto& sample : s.samples) {
@@ -442,6 +481,193 @@ Snapshot ReadLocked(Store& s) {
   }
   return copy;
 }
+Snapshot Metrics() {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  return MetricsLocked(s);
+}
+
+constexpr std::string_view kContext[] = {"route",
+                                         "transport",
+                                         "ice_generation",
+                                         "width",
+                                         "height",
+                                         "renderer",
+                                         "encoder_codec",
+                                         "encoder_backend",
+                                         "encoder_path",
+                                         "encoder_fallback",
+                                         "encoder_fallback_count",
+                                         "encoder_fallback_age_ms",
+                                         "vea_fallback",
+                                         "vea_fallback_count",
+                                         "vea_fallback_age_ms",
+                                         "encoder_request_bps",
+                                         "decoder_codec",
+                                         "decoder_backend",
+                                         "decoder_fallback",
+                                         "peer_encoder_codec",
+                                         "peer_encoder_backend",
+                                         "peer_encoder_fallback",
+                                         "peer_encoder_fallback_count",
+                                         "peer_encoder_fallback_age_ms",
+                                         "peer_age_ms",
+                                         "rtt_ms",
+                                         "capture_ms",
+                                         "encode_ms",
+                                         "video_bps"};
+constexpr std::string_view kInputNames[] = {"key", "click", "wheel", "move"};
+static_assert(std::size(kInputNames) == static_cast<size_t>(InputKind::kCount));
+
+bool PerformanceNumber(std::string_view key, bool host) {
+  if (key == "interval_ms" || key == "elapsed_ms") {
+    return true;
+  }
+  if (host) {
+    return key == "encoded";
+  }
+  constexpr std::string_view frames[] = {
+      "received",           "painted",
+      "receive_gap_ms",     "paint_gap_ms",
+      "paint_wait_ms",      "render_max_ms",
+      "paint_stalls",       "receive_age_ms",
+      "paint_age_ms",       "key_queue_max_ms",
+      "mouse_queue_max_ms", "host_capture_wait_max_ms"};
+  if (Contains(frames, key)) {
+    return true;
+  }
+  auto split = key.find('_');
+  if (split == std::string_view::npos ||
+      !Contains(kInputNames, key.substr(0, split))) {
+    return false;
+  }
+  constexpr std::string_view stats[] = {"sent", "echoed", "matched", "avg_ms",
+                                        "max_ms"};
+  return Contains(stats, key.substr(split + 1));
+}
+
+// Never forward arbitrary launcher IPC to the archive. The timestamps used
+// for matching individual inputs do not appear in this schema.
+std::string CleanPerformance(std::string_view json, bool host) {
+  if (json.size() > kMaxWire - kPerformancePrefix.size()) {
+    return {};
+  }
+  auto row = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  if (!row || row->FindInt("schema") != 1 || row->FindBool("host") != host ||
+      row->FindInt("interval_ms").value_or(0) <= 0 ||
+      row->FindInt("elapsed_ms").value_or(0) < *row->FindInt("interval_ms") ||
+      !row->FindInt(host ? "encoded" : "received")) {
+    return {};
+  }
+  for (auto [key, value] : *row) {
+    if (key == "schema" || key == "host") {
+      continue;
+    }
+    if (value.is_int() && value.GetInt() >= 0 && PerformanceNumber(key, host)) {
+      continue;
+    }
+    if (value.is_string() && Contains(kContext, key) &&
+        FieldAllowed(key, value.GetString(), false)) {
+      continue;
+    }
+    return {};
+  }
+  return Json(*row);
+}
+
+std::string PerformanceRow(const Performance& perf,
+                           const Snapshot& view,
+                           base::TimeTicks now) {
+  const auto interval = (now - perf.interval).InMilliseconds();
+  if (interval <= 0 || !view.has_session || view.ended ||
+      (!view.fields.contains("width") &&
+       !view.fields.contains("encoder_fallback") &&
+       !view.fields.contains("vea_fallback") &&
+       !view.fields.contains("peer_encoder_fallback"))) {
+    return {};
+  }
+  Dict row;
+  row.Set("schema", 1);
+  row.Set("host", view.host);
+  row.Set("elapsed_ms",
+          base::saturated_cast<int>((now - perf.start).InMilliseconds()));
+  row.Set("interval_ms", base::saturated_cast<int>(interval));
+  for (const auto& [key, value] : view.fields) {
+    if (Contains(kContext, key) && FieldAllowed(key, value, false)) {
+      row.Set(key, value);
+    }
+  }
+  if (view.host) {
+    row.Set("encoded", perf.encoded);
+  } else {
+    const auto timing = perf.timing.Read(now);
+    row.Set("received", timing.received);
+    row.Set("painted", timing.painted);
+    row.Set("receive_gap_ms", timing.receive_gap_ms);
+    row.Set("paint_gap_ms", timing.paint_gap_ms);
+    row.Set("paint_wait_ms", timing.paint_wait_ms);
+    row.Set("render_max_ms", timing.render_max_ms);
+    row.Set("paint_stalls", timing.paint_stalls);
+    if (timing.key_queue_max_ms >= 0) {
+      row.Set("key_queue_max_ms", timing.key_queue_max_ms);
+    }
+    if (timing.mouse_queue_max_ms >= 0) {
+      row.Set("mouse_queue_max_ms", timing.mouse_queue_max_ms);
+    }
+    if (timing.host_capture_wait_max_ms >= 0) {
+      row.Set("host_capture_wait_max_ms", timing.host_capture_wait_max_ms);
+    }
+    if (timing.receive_age_ms >= 0) {
+      row.Set("receive_age_ms", timing.receive_age_ms);
+    }
+    if (timing.paint_age_ms >= 0) {
+      row.Set("paint_age_ms", timing.paint_age_ms);
+    }
+    size_t i = 0;
+    for (auto name : kInputNames) {
+      const auto& input = timing.inputs.at(i++);
+      const std::string key(name);
+      row.Set(key + "_sent", input.sent);
+      row.Set(key + "_echoed", input.echoed);
+      row.Set(key + "_matched", input.matched);
+      if (input.matched) {
+        row.Set(key + "_avg_ms",
+                static_cast<int>(input.total_ms / input.matched));
+        row.Set(key + "_max_ms", input.max_ms);
+      }
+    }
+  }
+  auto json = Json(row);
+  return json.size() + kPerformancePrefix.size() <= kMaxWire ? json
+                                                             : std::string();
+}
+
+void AppendPerformance(Snapshot& view, double now, std::string json) {
+  auto& rows = view.performance_samples;
+  if (!json.empty()) {
+    rows.push_back({now, std::move(json)});
+  }
+  while (!rows.empty() &&
+         (rows.size() > kPerformanceSeconds ||
+          now - rows.front().unix_ms > kPerformanceSeconds * 1000)) {
+    rows.pop_front();
+  }
+}
+
+Snapshot ReadLocked(Store& s) {
+  auto view = MetricsLocked(s);
+  view.events = s.view.events;
+  view.video_samples = s.view.video_samples;
+  view.performance_samples = s.view.performance_samples;
+  // A live preview must neither consume nor reset the current interval.
+  if (!view.ended) {
+    AppendPerformance(
+        view, view.captured_ms,
+        s.imported ? std::string()
+                   : PerformanceRow(s.perf, view, base::TimeTicks::Now()));
+  }
+  return view;
+}
 }  // namespace
 
 void SetRole(bool host) {
@@ -458,6 +684,11 @@ void Begin(bool host) {
   s.view.has_session = true;
   s.view.started_ms = Now();
   s.began = base::TimeTicks::Now();
+  s.perf.start = s.perf.interval = s.began;
+  s.perf.timing.ResetPath(s.began);
+  s.perf.timing.Rotate(s.began);
+  s.perf.encoder = s.perf.vea = {};
+  s.perf.encoded = 0;
   s.peer_reported = {};
   s.encoded = {.generation = s.encoded.generation + 1};
   s.stop_input.reset();
@@ -478,11 +709,13 @@ void End(bool success) {
   }
   s.view = ReadLocked(s);
   s.view.ended = true;
+  s.perf.timing.ResetPath(base::TimeTicks::Now());
   s.view.captured_ms = Now();
   EventLocked(s, success ? "PROCESS_EXIT" : "PROCESS_ERROR");
 }
 void Observe(std::string_view line) {
-  if (line.size() > 4096 || line.starts_with("DIAG ")) {
+  if (line.size() > 4096 || line.starts_with("DIAG ") ||
+      line.starts_with(kPerformancePrefix)) {
     return;
   }
   auto tokens = base::SplitStringPiece(line, " ", base::TRIM_WHITESPACE,
@@ -555,6 +788,9 @@ void Observe(std::string_view line) {
   }
   if (name == "VIDEO_VEA_FALLBACK" || name == "VIDEO_ENCODER_FALLBACK") {
     ResetEncoder(s);
+    auto& fallback = name == "VIDEO_VEA_FALLBACK" ? s.perf.vea : s.perf.encoder;
+    ++fallback.count;
+    fallback.at = base::TimeTicks::Now();
     for (const char* key :
          {"encoder_path", "encoder_backend", "encoder_request_bps",
           "vt_average_bps", "video_bps", "encode_fps"})
@@ -581,6 +817,7 @@ void Observe(std::string_view line) {
       if (!s.view.host) {
         // Keep the last serial so repainting the old texture cannot count
         // as the first new frame after ICE selects a different pair.
+        s.perf.timing.ResetPath(base::TimeTicks::Now());
         s.samples.clear();
         s.has_bytes = false;
       }
@@ -615,7 +852,7 @@ Snapshot Read() {
 std::string WireSnapshot() {
   Dict d;
   d.Set("schema", 1);
-  for (const auto& [key, value] : Read().fields) {
+  for (const auto& [key, value] : Metrics().fields) {
     if (FieldAllowed(key, value, false)) {
       d.Set(key, value);
     }
@@ -623,7 +860,43 @@ std::string WireSnapshot() {
   std::string result = "DIAG " + Json(d);
   return result.size() <= kMaxWire ? result : std::string();
 }
+std::string TakePerformanceSample() {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (!s.view.has_session || s.view.ended || s.imported) {
+    return {};
+  }
+  const auto now = base::TimeTicks::Now();
+  if (now - s.perf.interval < base::Milliseconds(1)) {
+    return {};
+  }
+  auto view = MetricsLocked(s);
+  auto row = PerformanceRow(s.perf, view, now);
+  s.perf.interval = now;
+  s.perf.timing.Rotate(now);
+  s.perf.encoded = 0;
+  if (row.empty()) {
+    return {};
+  }
+  AppendPerformance(s.view, view.captured_ms, row);
+  return std::string(kPerformancePrefix) + row;
+}
 bool Import(std::string_view line) {
+  if (line.starts_with(kPerformancePrefix)) {
+    auto& s = Get();
+    base::AutoLock lock(s.lock);
+    if (!s.view.has_session || s.view.ended) {
+      return false;
+    }
+    auto row =
+        CleanPerformance(line.substr(kPerformancePrefix.size()), s.view.host);
+    if (row.empty()) {
+      return false;
+    }
+    AppendPerformance(s.view, Now(), std::move(row));
+    s.imported = true;
+    return true;
+  }
   if (line.starts_with(kVideoPrefix)) {
     auto json = CleanVideoRecord(line.substr(kVideoPrefix.size()));
     auto& s = Get();
@@ -666,7 +939,7 @@ bool Import(std::string_view line) {
 std::string PeerSnapshot() {
   Dict d;
   d.Set("schema", 1);
-  for (const auto& [key, value] : Read().fields) {
+  for (const auto& [key, value] : Metrics().fields) {
     if (FieldAllowed(key, value, true)) {
       d.Set(key, value);
     }
@@ -738,7 +1011,32 @@ void VideoToolboxRate(int applied_bps) {
   }
 }
 
-void ReceivedFrame(int w, int h) {
+void InputQueueDelay(bool keyboard, uint32_t ms) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.has_session && !s.view.ended && !s.view.host && !s.imported) {
+    s.perf.timing.QueueDelay(keyboard, ms);
+  }
+}
+void InputSent(InputKind kind, base::TimeTicks sent) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.has_session && !s.view.ended && !s.view.host && !s.imported) {
+    s.perf.timing.Sent(kind, sent);
+  }
+}
+void InputEcho(base::TimeTicks sent,
+               base::TimeTicks draw_start,
+               base::TimeTicks draw_done,
+               base::TimeDelta capture_wait) {
+  auto& s = Get();
+  base::AutoLock lock(s.lock);
+  if (s.view.has_session && !s.view.ended && !s.view.host && !s.imported) {
+    s.perf.timing.Echo(sent, draw_start, draw_done, capture_wait,
+                       base::TimeTicks::Now());
+  }
+}
+void ReceivedFrame(int w, int h, uint64_t serial) {
   auto& s = Get();
   base::AutoLock lock(s.lock);
   if (s.view.ended) {
@@ -749,6 +1047,9 @@ void ReceivedFrame(int w, int h) {
   }
   s.view.fields["width"] = base::NumberToString(w);
   s.view.fields["height"] = base::NumberToString(h);
+  if (serial && s.view.has_session && !s.view.host && !s.imported) {
+    s.perf.timing.Received(serial, base::TimeTicks::Now());
+  }
   AddSample(s, {.at = {}, .receive = 1});
 }
 void PaintedFrame(std::string_view renderer, uint64_t serial) {
@@ -765,6 +1066,9 @@ void PaintedFrame(std::string_view renderer, uint64_t serial) {
   }
   s.has_painted = true;
   s.painted = serial;
+  if (s.view.has_session && !s.view.host && !s.imported) {
+    s.perf.timing.Painted(serial, base::TimeTicks::Now());
+  }
   AddSample(s, {.at = {}, .paint = 1});
 }
 void EncoderRequest(int bps) {
@@ -926,6 +1230,7 @@ void EncodedFrame(size_t bytes,
     ResetEncoder(s);
   s.view.fields["width"] = width;
   s.view.fields["height"] = height;
+  ++s.perf.encoded;
   ++s.encoded.frames;
   s.encoded.keys += key_frame;
   s.encoded.bytes += bytes;
@@ -1081,6 +1386,24 @@ Bundle MakeBundle(const Snapshot& snapshot, bool session, bool events) {
       }
     }
     bundle.files["session.json"] = Json(d);
+    std::string performance;
+    const auto& rows = snapshot.performance_samples;
+    size_t first = rows.size() > kPerformanceSeconds
+                       ? rows.size() - kPerformanceSeconds
+                       : 0;
+    for (size_t i = first; i < rows.size(); ++i) {
+      const double age = snapshot.captured_ms - rows[i].unix_ms;
+      if (!std::isfinite(age) || age < 0 || age > kPerformanceSeconds * 1000) {
+        continue;
+      }
+      auto json = CleanPerformance(rows[i].json, snapshot.host);
+      if (!json.empty()) {
+        performance += json + "\n";
+      }
+    }
+    if (!performance.empty()) {
+      bundle.files["performance.jsonl"] = std::move(performance);
+    }
   }
   if (events) {
     std::string lines;
@@ -1136,8 +1459,8 @@ bool SaveZip(const Bundle& bundle, const base::FilePath& destination) {
   for (const auto& [name, content] : bundle.files) {
     if (name != "manifest.json" && name != "system.json" &&
         name != "session.json" && name != "events.jsonl" &&
-        name != "video_samples.jsonl" && name != "LICENSE" &&
-        name != "THIRD_PARTY_NOTICES.txt" &&
+        name != "video_samples.jsonl" && name != "performance.jsonl" &&
+        name != "LICENSE" && name != "THIRD_PARTY_NOTICES.txt" &&
         name != "RUST_LIBRARY_NOTICES.html") {
       return false;
     }

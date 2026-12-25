@@ -11,7 +11,8 @@
     "video_feedback_test",
     "video_rate_replay_test",
     "viewer_display_test",
-    "viewer_launcher_test"
+    "viewer_launcher_test",
+    "viewer_video_stats_test"
   ],
   "linux": [
     "audio_consent_test",
@@ -25,7 +26,8 @@
     "wayland_input_queue_test"
   ],
   "win": [
-    "signaling_quota_test"
+    "signaling_quota_test",
+    "viewer_menu_test"
   ],
   "mac": [
     "mac_launch_options_test"

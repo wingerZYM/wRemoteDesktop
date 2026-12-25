@@ -29,6 +29,7 @@
 #include "remote_desktop/shared/runtime.h"
 #include "remote_desktop/shared/win/conversation_panel.h"
 #include "remote_desktop/viewer/viewport.h"
+#include "remote_desktop/viewer/win/viewer_menu.h"
 #include "remote_desktop/viewer/win/viewer_paint.h"
 #include "remoting/proto/event.pb.h"
 #include "remoting/protocol/input_stub.h"
@@ -110,7 +111,7 @@ class Window final : public remote_desktop::ViewerWindow {
     AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(tools), Wide(Id::kAppMenu));
     AppendMenuW(bar, MF_GRAYED | MF_STRING, kResolution, L"");
     AppendMenuW(bar, MF_STRING | MF_RIGHTJUSTIFY, kDisconnect, Wide(Id::kDisconnect));
-    if (!SetMenu(hwnd_, bar)) {
+    if (!remote_desktop::InstallViewerMenu(hwnd_, bar)) {
       DestroyMenu(bar);
       return false;
     }
@@ -127,7 +128,8 @@ class Window final : public remote_desktop::ViewerWindow {
       const auto now = base::TimeTicks::Now();
       if (now >= next_feedback_) {
         next_feedback_ = now + base::Milliseconds(100);
-        quality_menu_.Refresh(hwnd_, client_->QualityAvailable());
+        if (!menu_open_)
+          quality_menu_.Refresh(hwnd_, client_->QualityAvailable());
         if (client_->FeedbackSupported())
           client_->PollVideoFeedback(VideoVisible(), quality_menu_.selected());
       }
@@ -145,6 +147,11 @@ class Window final : public remote_desktop::ViewerWindow {
       }
       if (metrics_.IsValid() && saw_frame_)
         ReportFrames();
+      panel_.Refresh(client_->CanSendFile());
+    }
+    // Keep feedback, chat and frame delivery running, but do not rebuild
+    // or delete a popup while Windows is tracking a selection in it.
+    if (hwnd_ && client_ && !menu_open_) {
       HMENU menu = GetMenu(hwnd_);
       loc::RefreshLanguage();
       const bool paused = remote_desktop::ChatChannel::ViewerPaused();
@@ -169,7 +176,6 @@ class Window final : public remote_desktop::ViewerWindow {
         UpdateDisplayMenu();
       }
       const bool online = remote_desktop::Conversation::Get().online();
-      panel_.Refresh(client_->CanSendFile());
       if (online || chat_seen_) {
         chat_seen_ = true;
         std::wstring title = Wide(Id::kChat);
@@ -194,12 +200,27 @@ class Window final : public remote_desktop::ViewerWindow {
     }
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+      // Only measure input queued for the video window. MSG.time and the
+      // low 32 bits of GetTickCount64 share a clock and wrap together.
+      if (message.hwnd == hwnd_) {
+        const UINT msg = message.message;
+        const bool key = msg == WM_KEYDOWN || msg == WM_KEYUP ||
+                         msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP;
+        if (key || msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL ||
+            msg == WM_MOUSEHWHEEL || msg == WM_LBUTTONDOWN ||
+            msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) {
+          diagnostics::InputQueueDelay(
+              key, static_cast<DWORD>(GetTickCount64()) - message.time);
+        }
+      }
       if (support::DispatchWinSettingsMessage(&message)) continue;
       TranslateMessage(&message);
       DispatchMessageW(&message);
     }
   }
   void Detach() override {
+    if (menu_open_)
+      EndMenu();
     ReleaseInput();
     remote_desktop::prefs::SetActions({});
     client_ = nullptr;
@@ -233,8 +254,9 @@ class Window final : public remote_desktop::ViewerWindow {
       std::move(done).Run();
       return;
     }
-    remote_desktop::diagnostics::ReceivedFrame(frame->size().width(), frame->size().height());
     ++frame_number_;
+    remote_desktop::diagnostics::ReceivedFrame(
+        frame->size().width(), frame->size().height(), frame_number_);
     if (hwnd_ && (!frame_ || !frame_->size().equals(frame->size()))) {
       const std::wstring size = std::to_wstring(frame->size().width()) + L" × " +
                                 std::to_wstring(frame->size().height());
@@ -408,8 +430,12 @@ class Window final : public remote_desktop::ViewerWindow {
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
-    if (msg == WM_ENTERMENULOOP)
+    if (msg == WM_ENTERMENULOOP) {
+      menu_open_ = true;
       ReleaseInput();
+    }
+    if (msg == WM_EXITMENULOOP)
+      menu_open_ = false;
     if (msg == WM_COMMAND && !lp && support::HandleWinCommand(hwnd, LOWORD(wp)))
       return 0;
     if (msg == WM_COMMAND && !lp && quality_menu_.Handle(LOWORD(wp)))
@@ -550,7 +576,7 @@ class Window final : public remote_desktop::ViewerWindow {
       }
       return 0;
     }
-    if (!client_ || !client_->input() || !displayed_ || !frame_)
+    if (menu_open_ || !client_ || !client_->input() || !displayed_ || !frame_)
       return DefWindowProcW(hwnd, msg, wp, lp);
     if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN ||
         msg == WM_SYSKEYUP) {
@@ -664,6 +690,7 @@ class Window final : public remote_desktop::ViewerWindow {
   std::string draw_us_;
   base::RepeatingClosure quit_;
   remote_desktop::ConversationPanel panel_;
+  bool menu_open_ = false;
   bool chat_seen_ = false;
   std::wstring menu_title_;
   static constexpr UINT kResolution = 703;

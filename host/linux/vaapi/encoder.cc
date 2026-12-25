@@ -348,6 +348,11 @@ class VaapiEncoder final : public Encoder {
 
 std::unique_ptr<Encoder> CreateNativeHardwareEncoder(
     webrtc::VideoCodecType codec) {
+  // The GStreamer va plugin used here has no VP9 encoder. VP9 hardware
+  // encoding on Linux is supplied by Chromium's VA-API VEA.
+  if (codec == webrtc::kVideoCodecVP9) {
+    return nullptr;
+  }
   return std::make_unique<VaapiEncoder>(codec);
 }
 }  // namespace remote_desktop

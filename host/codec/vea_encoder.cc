@@ -35,6 +35,7 @@
 #include "remote_desktop/shared/video_feedback.h"
 #include "remote_desktop/shared/video_rate.h"
 #include "third_party/libyuv/include/libyuv/convert_from_argb.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -59,6 +60,9 @@ using Vea = media::VideoEncodeAccelerator;
 using Factory = media::GpuVideoEncodeAcceleratorFactory;
 
 media::VideoCodecProfile Profile(webrtc::VideoCodecType codec) {
+  if (codec == webrtc::kVideoCodecVP9) {
+    return media::VP9PROFILE_PROFILE0;
+  }
   return codec == webrtc::kVideoCodecAV1 ? media::AV1PROFILE_PROFILE_MAIN
                                          : media::H264PROFILE_MAIN;
 }
@@ -201,7 +205,7 @@ class Session final : public Vea::Client {
       }
 #endif
       packet->codec = codec_;
-      packet->profile = codec_ == webrtc::kVideoCodecAV1 ? 0 : Profile(codec_);
+      packet->profile = codec_ == webrtc::kVideoCodecH264 ? Profile(codec_) : 0;
     }
     // Recycling a buffer may reenter NotifyErrorStatus.
     std::move(done_).Run(Result::SUCCEEDED, std::move(packet), 0);
@@ -210,7 +214,7 @@ class Session final : public Vea::Client {
 
   void NotifyErrorStatus(const media::EncoderStatus& status) override {
     Status(std::string("VIDEO_ENCODER_ERROR codec=") +
-           (codec_ == webrtc::kVideoCodecAV1 ? "AV1" : "H264") +
+           (webrtc::CodecTypeToPayloadString(codec_)) +
            " code=" + std::to_string(static_cast<int>(status.code())) +
            " detail=" + std::string(status.message()));
     Fail(Result::UNKNOWN_ERROR);
@@ -551,7 +555,8 @@ std::unique_ptr<Encoder> CreateVeaEncoder(
     webrtc::DesktopSize size,
     int fps,
     std::shared_ptr<H264Refresh> refresh) {
-  if ((codec != webrtc::kVideoCodecAV1 && codec != webrtc::kVideoCodecH264) ||
+  if ((codec != webrtc::kVideoCodecVP9 && codec != webrtc::kVideoCodecAV1 &&
+       codec != webrtc::kVideoCodecH264) ||
       size.is_empty() || fps <= 0) {
     return nullptr;
   }

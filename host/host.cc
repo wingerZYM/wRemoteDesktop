@@ -230,9 +230,8 @@ int RunHost() {
   }
   base::RunLoop drained;
   base::RepeatingTimer diagnostics_timer;
-  diagnostics_timer.Start(FROM_HERE, base::Seconds(1), base::BindRepeating([] {
-    auto line = diagnostics::WireSnapshot(); if (!line.empty()) Status(line);
-  }));
+  diagnostics_timer.Start(FROM_HERE, base::Seconds(1),
+                          base::BindRepeating(&ReportSessionDiagnostics));
   auto upstream = remoting::ChromotingHostContext::Create(
       base::MakeRefCounted<remoting::AutoThreadTaskRunner>(
           ui.task_runner(), drained.QuitClosure()));
@@ -312,6 +311,8 @@ int RunHost() {
   else
     Status("HOST_ERROR");
   stop.Stop();
+  diagnostics_timer.Stop();
+  ReportSessionDiagnostics();
   stop_renewing.Signal();
   host.reset();
 #if BUILDFLAG(IS_LINUX)

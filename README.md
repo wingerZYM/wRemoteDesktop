@@ -21,7 +21,7 @@ Sound sharing starts off. Once a compatible Viewer connects, the Host user can s
 
 wRemoteDesktop uses a fixed video bitrate ceiling by default. WebRTC adjusts the actual sending rate to network conditions. Experimental dynamic limits, device adaptation, and the quality menu are off by default.
 
-Open **Menu → Settings / 设置…** on Windows and Linux, or press **⌘,** on macOS. Choose a language, incoming message behavior, audio playback, preferred video codec, receive limit, text clipboard direction and file transfer access. Language follows the system by default and updates on save. Other preferences apply to the next code or connection. To try software VP9 when helping someone, choose **Video & network → Preferred video codec → Prefer VP9**. If either side lacks support, the session can use another compatible codec.
+Open **Menu → Settings / 设置…** on Windows and Linux, or press **⌘,** on macOS. Choose a language, incoming message behavior, audio playback, preferred video codec, receive limit, text clipboard direction and file transfer access. Language follows the system by default and updates on save. Other preferences apply to the next code or connection. To try VP9 when helping someone, choose **Video & network → Preferred video codec → Prefer VP9**. Each side tries hardware acceleration independently and falls back to libvpx when needed. If either side lacks support, the session can use another compatible codec.
 
 On Windows, macOS and Linux X11, the person sharing can open **Details** on the sharing bar to pause or resume remote input. The screen stays visible. Chat, audio, clipboard and file transfer permissions stay the same.
 

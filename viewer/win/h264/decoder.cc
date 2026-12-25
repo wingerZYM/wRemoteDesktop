@@ -30,8 +30,9 @@
 #include "base/win/scoped_com_initializer.h"
 #include "media/base/win/mf_helpers.h"
 #include "media/base/win/mf_initializer.h"
-#include "remote_desktop/shared/video_measurements.h"
 #include "remote_desktop/shared/runtime.h"
+#include "remote_desktop/shared/video_measurements.h"
+#include "remote_desktop/shared/vp9.h"
 #include "remote_desktop/viewer/decoder_formats.h"
 #include "remote_desktop/viewer/win/h264/decode_surface.h"
 #include "third_party/dav1d/libdav1d/include/dav1d/dav1d.h"
@@ -46,13 +47,15 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT32 kMaxDimension = 8192;
 constexpr UINT32 kMaxPixels = 8192 * 4320;
 
-ComPtr<IMFTransform> NewDecoder(bool av1, DecodeSurface* surface) {
+ComPtr<IMFTransform> NewDecoder(DecodeCodec codec, DecodeSurface* surface) {
   ComPtr<IMFTransform> result;
   if (!media::InitializeMediaFoundation()) {
     return nullptr;
   }
-  if (av1) {
-    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, MFVideoFormat_AV1};
+  if (codec != DecodeCodec::kH264) {
+    const bool vp9 = codec == DecodeCodec::kVp9;
+    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video,
+                                 vp9 ? MFVideoFormat_VP90 : MFVideoFormat_AV1};
     base::win::ScopedCoMem<IMFActivate*> activations;
     UINT32 count = 0;
     if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER,
@@ -66,7 +69,8 @@ ComPtr<IMFTransform> NewDecoder(bool av1, DecodeSurface* surface) {
       if (!result) {
         ComPtr<IMFTransform> candidate;
         if (SUCCEEDED(entry->ActivateObject(IID_PPV_ARGS(&candidate))) &&
-            surface->Attach(candidate.Get(), DXVA_ModeAV1_VLD_Profile0)) {
+            surface->Attach(candidate.Get(), vp9 ? DXVA_ModeVP9_VLD_Profile0
+                                                 : DXVA_ModeAV1_VLD_Profile0)) {
           result = std::move(candidate);
         }
       }
@@ -85,7 +89,8 @@ ComPtr<IMFTransform> NewDecoder(bool av1, DecodeSurface* surface) {
 
 class Decoder final : public webrtc::VideoDecoder {
  public:
-  Decoder(bool av1, bool hardware) : av1_(av1), hardware_(hardware) {}
+  Decoder(DecodeCodec codec, bool hardware)
+      : codec_(codec), hardware_(hardware) {}
   ~Decoder() override { Release(); }
   uint64_t frames() const { return frames_; }
   DecoderInfo GetDecoderInfo() const override {
@@ -122,14 +127,14 @@ class Decoder final : public webrtc::VideoDecoder {
     if (hardware_) {
       surface_ = std::make_unique<DecodeSurface>();
     }
-    decoder_ = NewDecoder(av1_, surface_.get());
+    decoder_ = NewDecoder(codec_, surface_.get());
     if (!decoder_) {
       return false;
     }
     started_ = false;
     width_ = height_ = 0;
     frames_ = 0;
-    return av1_ || StartStream(0, 0);
+    return codec_ != DecodeCodec::kH264 || StartStream(0, 0);
   }
 
  private:
@@ -141,8 +146,11 @@ class Decoder final : public webrtc::VideoDecoder {
     ComPtr<IMFMediaType> input;
     if (FAILED(MFCreateMediaType(&input)) ||
         FAILED(input->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
-        FAILED(input->SetGUID(MF_MT_SUBTYPE,
-                              av1_ ? MFVideoFormat_AV1 : MFVideoFormat_H264)) ||
+        FAILED(input->SetGUID(MF_MT_SUBTYPE, codec_ == DecodeCodec::kVp9
+                                                 ? MFVideoFormat_VP90
+                                             : codec_ == DecodeCodec::kAv1
+                                                 ? MFVideoFormat_AV1
+                                                 : MFVideoFormat_H264)) ||
         (width && FAILED(MFSetAttributeSize(input.Get(), MF_MT_FRAME_SIZE,
                                             width, height))) ||
         FAILED(decoder_->SetInputType(0, input.Get(), 0))) {
@@ -155,19 +163,19 @@ class Decoder final : public webrtc::VideoDecoder {
       on.vt = VT_UI4;
       on.ulVal = 1;
       HRESULT low_hr = api->SetValue(&CODECAPI_AVLowLatencyMode, &on);
-      if (av1_ && FAILED(low_hr)) {
+      if (codec_ != DecodeCodec::kH264 && FAILED(low_hr)) {
         on.vt = VT_BOOL;
         on.boolVal = VARIANT_TRUE;
         low_hr = api->SetValue(&CODECAPI_AVLowLatencyMode, &on);
       }
-      if (FAILED(low_hr) && !av1_) {
+      if (FAILED(low_hr) && codec_ == DecodeCodec::kH264) {
         return false;
       }
     }
     width_ = height_ = 0;
     frames_ = 0;
-    // H.264 can discover its size from the SPS. The AV1 MFT requires the
-    // sequence dimensions on its input type before accepting the first OBU.
+    // H.264 can discover its size from the SPS. AV1 and VP9 require the
+    // sequence dimensions on its input type before accepting the first frame.
     started_ = SUCCEEDED(decoder_->ProcessMessage(
                    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) &&
                SUCCEEDED(decoder_->ProcessMessage(
@@ -197,7 +205,14 @@ class Decoder final : public webrtc::VideoDecoder {
     if (!decoder_ || !image.size() || image.size() > 32u * 1024 * 1024) {
       return WEBRTC_VIDEO_CODEC_ERROR;
     }
-    if (!started_) {
+    if (!started_ && codec_ == DecodeCodec::kVp9) {
+      auto header = Vp9PictureParser().Parse(image.data(), image.size());
+      if (!header || !header->is_keyframe ||
+          !StartStream(header->frame_width, header->frame_height) ||
+          !SetOutput(header->frame_width, header->frame_height)) {
+        return WEBRTC_VIDEO_CODEC_ERROR;
+      }
+    } else if (!started_) {
       Dav1dSequenceHeader seq{};
       if (dav1d_parse_sequence_header(&seq, image.data(), image.size()) < 0 ||
           seq.max_width <= 0 || seq.max_height <= 0 ||
@@ -411,7 +426,7 @@ class Decoder final : public webrtc::VideoDecoder {
     pending_times_.erase(stamp);
     pictures.push_back(std::move(frame));
     if (++frames_ == 1) {
-      Status(std::string("VIDEO_DECODER codec=") + (av1_ ? "AV1" : "H264") +
+      Status(std::string("VIDEO_DECODER codec=") + (DecodeCodecName(codec_)) +
              (hardware_ ? " backend=D3D11 surface=NV12-decoder adapter=" +
                               surface_->AdapterName()
                         : " backend=MediaFoundation-software"));
@@ -451,7 +466,7 @@ class Decoder final : public webrtc::VideoDecoder {
     buffer->Unlock();
     return rv == 0;
   }
-  const bool av1_;
+  const DecodeCodec codec_;
   const bool hardware_;
   std::unique_ptr<webrtc::Thread> worker_;
   std::unique_ptr<base::win::ScopedCOMInitializer> com_;
@@ -473,16 +488,18 @@ class Decoder final : public webrtc::VideoDecoder {
 // Preserve the negotiated format and let WebRTC request that frame on loss.
 class PreferredDecoder final : public webrtc::VideoDecoder {
  public:
-  PreferredDecoder(bool av1,
+  PreferredDecoder(DecodeCodec codec,
                    std::unique_ptr<webrtc::VideoDecoder> software,
                    uint32_t lose_after)
-      : av1_(av1), software_(std::move(software)), lose_after_(lose_after) {}
+      : codec_(codec),
+        software_(std::move(software)),
+        lose_after_(lose_after) {}
   bool Configure(const Settings& settings) override {
     auto* callback = callback_.get();
     Release();
     callback_ = callback;
     settings_ = settings;
-    hardware_ = std::make_unique<Decoder>(av1_, true);
+    hardware_ = std::make_unique<Decoder>(codec_, true);
     if (hardware_->Configure(settings)) {
       return !callback_ || hardware_->RegisterDecodeCompleteCallback(
                                callback_) == WEBRTC_VIDEO_CODEC_OK;
@@ -569,15 +586,17 @@ class PreferredDecoder final : public webrtc::VideoDecoder {
     hardware_->Release();
     hardware_.reset();
     Status(std::string("VIDEO_DECODER_FALLBACK codec=") +
-           (av1_ ? "AV1" : "H264") + " reason=" + reason +
-           " backend=" + (av1_ ? "dav1d" : "MediaFoundation-software"));
+           (DecodeCodecName(codec_)) + " reason=" + reason + " backend=" +
+           (codec_ == DecodeCodec::kVp9   ? "libvpx"
+            : codec_ == DecodeCodec::kAv1 ? "dav1d"
+                                          : "MediaFoundation-software"));
     need_key_ = true;
     sw_configured_ = software_->Configure(settings_);
     return sw_configured_ &&
            (!callback_ || software_->RegisterDecodeCompleteCallback(
                               callback_) == WEBRTC_VIDEO_CODEC_OK);
   }
-  const bool av1_;
+  const DecodeCodec codec_;
   std::unique_ptr<webrtc::VideoDecoder> software_;
   const uint32_t lose_after_;
   unsigned silent_inputs_ = 0;
@@ -610,17 +629,24 @@ class Factory final : public webrtc::VideoDecoderFactory {
         return nullptr;
       }
       return std::make_unique<PreferredDecoder>(
-          false, std::make_unique<Decoder>(false, false), lose_after_);
+          DecodeCodec::kH264,
+          std::make_unique<Decoder>(DecodeCodec::kH264, false), lose_after_);
     }
     if (h264_only_) {
       return nullptr;
     }
     auto software = fallback_->Create(env, format);
     if (software && format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0())) {
-      return std::make_unique<PreferredDecoder>(true, std::move(software),
-                                                lose_after_);
+      return std::make_unique<PreferredDecoder>(
+          DecodeCodec::kAv1, std::move(software), lose_after_);
     }
-    return TrackVp9Decoder(format, std::move(software));
+    if (software && format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0())) {
+      return std::make_unique<PreferredDecoder>(
+          DecodeCodec::kVp9,
+          SoftwareFallbackDecoder(DecodeCodec::kVp9, std::move(software)),
+          lose_after_);
+    }
+    return software;
   }
 
  private:
@@ -646,10 +672,11 @@ std::unique_ptr<webrtc::VideoDecoderFactory> WithWindowsVideoDecoders(
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
           "viewer-video-codec") == "h264";
   auto support = H264DecodeSupport::kUnavailable;
-  if ((!com || com->Succeeded()) && NewDecoder(false, nullptr)) {
+  if ((!com || com->Succeeded()) && NewDecoder(DecodeCodec::kH264, nullptr)) {
     DecodeSurface surface;
-    support = NewDecoder(false, &surface) ? H264DecodeSupport::kHardware
-                                          : H264DecodeSupport::kSoftware;
+    support = NewDecoder(DecodeCodec::kH264, &surface)
+                  ? H264DecodeSupport::kHardware
+                  : H264DecodeSupport::kSoftware;
   }
   if (h264_only) {
     Status(support == H264DecodeSupport::kUnavailable

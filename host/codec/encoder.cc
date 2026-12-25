@@ -15,9 +15,11 @@
 #include "remote_desktop/shared/diagnostics.h"
 #include "remote_desktop/shared/runtime.h"
 #include "remote_desktop/shared/video_rate.h"
+#include "remote_desktop/shared/vp9.h"
 #include "third_party/libyuv/include/libyuv/convert.h"
 #include "third_party/openh264/src/codec/api/wels/codec_api.h"
 #include "third_party/webrtc/api/video/i420_buffer.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
 #include "third_party/webrtc/modules/desktop_capture/shared_desktop_frame.h"
 
 namespace remote_desktop {
@@ -284,7 +286,7 @@ class PreferredEncoder final : public Encoder {
   }
 
   const char* CodecName() const {
-    return codec_ == webrtc::kVideoCodecAV1 ? "AV1" : "H264";
+    return webrtc::CodecTypeToPayloadString(codec_);
   }
   void OnHardwareFrame(EncodeResult status,
                        std::unique_ptr<EncodedFrame> packet) {
@@ -311,6 +313,27 @@ class PreferredEncoder final : public Encoder {
                    ? "unsupported-profile"
                    : "encode-error");
       return;
+    }
+    if (codec_ == webrtc::kVideoCodecVP9) {
+      // Keep driver-specific output (wrong profile, hidden frames, stale
+      // references after a resize) out of the single-layer RTP packetizer.
+      if (!vp9_parser_) {
+        vp9_parser_ = std::make_unique<Vp9PictureParser>();
+      }
+      auto header =
+          vp9_parser_->Parse(packet->data->data(), packet->data->size());
+      const auto size = pending_->size();
+      const bool needs_key =
+          !reported_ || params_.key_frame || !encoded_size_.equals(size);
+      if (!header || packet->codec != codec_ || packet->profile != 0 ||
+          !packet->dimensions.equals(size) ||
+          header->is_keyframe != packet->key_frame ||
+          (needs_key && !packet->key_frame) ||
+          header->frame_width != size.width() ||
+          header->frame_height != size.height()) {
+        FallBack("encode-error");
+        return;
+      }
     }
     watchdog_.Stop();
     pending_.reset();
@@ -388,6 +411,11 @@ class PreferredEncoder final : public Encoder {
         params.vpx_max_quantizer = 56;
       }
     }
+    if (codec_ == webrtc::kVideoCodecVP9) {
+      // The libvpx rate filter runs after this request, including on the
+      // first software keyframe after a hardware failure.
+      diagnostics::EncoderRequest(params.bitrate_kbps * 1000);
+    }
     software_size_ = size;
     software_->Encode(std::move(frame), params,
                       base::BindOnce(&PreferredEncoder::OnSoftwareFrame,
@@ -403,10 +431,13 @@ class PreferredEncoder final : public Encoder {
         return;
       }
       RecordFrame(*packet);
-      ReportFrame(codec_ == webrtc::kVideoCodecAV1 ? "libaom" : "OpenH264");
+      ReportFrame(codec_ == webrtc::kVideoCodecVP9   ? "libvpx"
+                  : codec_ == webrtc::kVideoCodecAV1 ? "libaom"
+                                                     : "OpenH264");
     }
     std::move(done).Run(status, std::move(packet));
   }
+  std::unique_ptr<Vp9PictureParser> vp9_parser_;
   webrtc::DesktopSize encoded_size_;
   webrtc::DesktopSize software_size_;
   const webrtc::VideoCodecType codec_;
@@ -439,6 +470,13 @@ std::unique_ptr<Encoder> CreateDesktopH264Encoder(
       webrtc::kVideoCodecH264, std::make_unique<OpenH264Encoder>(),
       std::move(hardware), std::move(retry), std::move(refresh));
 }
+std::unique_ptr<Encoder> CreateDesktopVp9Encoder(
+    std::unique_ptr<Encoder> software,
+    std::unique_ptr<Encoder> hardware) {
+  return std::make_unique<PreferredEncoder>(
+      webrtc::kVideoCodecVP9, std::move(software), std::move(hardware));
+}
+
 std::unique_ptr<Encoder> CreateDesktopAv1Encoder(
     std::unique_ptr<Encoder> software,
     std::unique_ptr<Encoder> hardware) {

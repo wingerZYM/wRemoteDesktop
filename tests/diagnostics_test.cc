@@ -17,9 +17,12 @@ namespace ds = remote_desktop::diagnostics;
 TEST(DiagnosticsTest, RouteSwitchRequiresFreshReceptionAndDistinctPaint) {
   base::AtExitManager exit;
   static base::TimeTicks now;
-  now = base::TimeTicks() + base::Hours(1);
+  // Initialize Windows' clock source before installing the overrides.
+  // Its lazy first use can otherwise replace the mocked ticks function.
+  now = base::TimeTicks::Now();
   base::subtle::ScopedTimeClockOverrides clock(
-      nullptr, [] { return now; }, nullptr);
+      [] { return base::Time::UnixEpoch() + (now - base::TimeTicks()); },
+      [] { return now; }, nullptr);
   ds::Begin(false);
   auto select = [](bool relay) {
     ds::Observe(relay ? "ICE_SELECTED local=relay remote=host transport=tcp"

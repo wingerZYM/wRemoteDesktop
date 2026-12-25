@@ -18,6 +18,8 @@ source_set("diagnostics") {
   sources = [
     "diagnostics.cc",
     "diagnostics.h",
+    "interaction_timing.cc",
+    "interaction_timing.h",
     "h264_observation.cc",
     "h264_observation.h",
     "h264_send_budget.cc",

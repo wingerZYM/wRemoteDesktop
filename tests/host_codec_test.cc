@@ -382,7 +382,7 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
                 const webrtc::SdpVideoFormat& format,
                 int frames,
                 webrtc::VideoDecoderFactory* viewer = nullptr,
-                bool expect_hardware = false,
+                std::optional<bool> expect_hardware = false,
                 std::optional<unsigned> lose_after = {},
                 bool odd_capture = false) {
   const bool av1 = format.name == "AV1";
@@ -537,7 +537,7 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
       const int before = pixels.count;
       int result = decoder->Decode(out.image, 0);
       if (result < 0) {
-        EXPECT_TRUE(expect_hardware && lose_after &&
+        EXPECT_TRUE(expect_hardware.value_or(false) && lose_after &&
                     *lose_after == static_cast<unsigned>(i) &&
                     out.image.FrameType() ==
                         webrtc::VideoFrameType::kVideoFrameDelta);
@@ -548,9 +548,11 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
         EXPECT_EQ(pixels.count, before + 1);
         EXPECT_EQ(pixels.last_rtp, frame.rtp_timestamp());
         const bool hardware = decoder->GetDecoderInfo().is_hardware_accelerated;
-        EXPECT_EQ(hardware,
-                  expect_hardware &&
-                      (!lose_after || static_cast<unsigned>(i) < *lose_after));
+        if (expect_hardware.has_value()) {
+          EXPECT_EQ(hardware, *expect_hardware &&
+                                  (!lose_after ||
+                                   static_cast<unsigned>(i) < *lose_after));
+        }
         hardware ? ++hw : ++sw;
       }
     } else if (av1) {
@@ -588,7 +590,7 @@ void CheckCodec(remoting::protocol::WebrtcVideoEncoderFactory& factory,
   }
   EXPECT_EQ(pixels.count, frames - lost);
   if (viewer) {
-    EXPECT_EQ(lost, expect_hardware && lose_after &&
+    EXPECT_EQ(lost, expect_hardware.value_or(false) && lose_after &&
                             *lose_after != static_cast<unsigned>(frames / 2)
                         ? 1
                         : 0);
@@ -744,7 +746,10 @@ TEST(HostCodecTest, FrameAndRecovery) {
         const webrtc::SdpVideoFormat format(name);
         EXPECT_TRUE(format.IsCodecInList(formats));
         EXPECT_TRUE(format.IsCodecInList(supported));
-        CheckCodec(factory, format, frames, viewer.get());
+        // VP8 remains software-only. VP9 independently selects hardware
+        // at each end. The acceleration suite can require either direction.
+        CheckCodec(factory, format, frames, viewer.get(),
+                   format.name == "VP9" ? std::nullopt : std::optional(false));
       }
     } else if (base::CommandLine::ForCurrentProcess()->HasSwitch(
                    "viewer-decoder")) {

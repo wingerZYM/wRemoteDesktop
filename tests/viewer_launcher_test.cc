@@ -1,4 +1,5 @@
 #include "remote_desktop/app/viewer_launcher.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 #include <utility>
@@ -30,6 +31,25 @@ TEST(ViewerLauncherTest, ExitWhileAwaitingReceiptAndLateReply) {
   viewer.ResetForHosting();
   EXPECT_EQ(viewer.message().id, Id::kEnterHostCode);
   EXPECT_FALSE(viewer.button_enabled());
+}
+
+TEST(ViewerLauncherTest, KeepsShortHistoryUntilTheNextConnection) {
+  namespace ds = remote_desktop::diagnostics;
+  constexpr char sample[] =
+      R"(PERF_SAMPLE {"schema":1,"host":false,"interval_ms":250,)"
+      R"("elapsed_ms":1250,"received":3,"key_sent":1,"key_max_ms":125})";
+  ViewerLauncher viewer;
+  viewer.InputChanged("111111111111");
+  const auto first = viewer.Start().value();
+  ASSERT_TRUE(viewer.Stop());
+  EXPECT_FALSE(viewer.OnLine(first, sample));
+  viewer.Finished(first, true);
+  EXPECT_EQ(ds::Read().performance_samples.size(), 1u);
+  viewer.InputChanged("222222222222");
+  const auto next = viewer.Start().value();
+  EXPECT_FALSE(viewer.OnLine(first, sample));
+  EXPECT_TRUE(ds::Read().performance_samples.empty());
+  viewer.Finished(next, false);
 }
 
 TEST(ViewerLauncherTest, ActionsAndReconnect) {

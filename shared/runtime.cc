@@ -4,9 +4,17 @@
 #include "base/base64url.h"
 #include "base/rand_util.h"
 #include "net/base/network_interfaces.h"
+#include "remote_desktop/shared/diagnostics.h"
 #include "third_party/boringssl/src/include/openssl/mem.h"
 
 namespace remote_desktop {
+void ReportSessionDiagnostics() {
+  if (auto line = diagnostics::WireSnapshot(); !line.empty())
+    Status(line);
+  if (auto sample = diagnostics::TakePerformanceSample(); !sample.empty())
+    Status(sample);
+}
+
 std::string Token(size_t bytes) {
   std::string encoded;
   base::Base64UrlEncode(base::RandBytesAsString(bytes),

@@ -46,8 +46,12 @@ if (is_win || is_linux || is_mac) {
       "$client/remoting_client.cc",
       "$client/remoting_client.h",
       "$client/frame_consumer_wrapper.cc",
+      "$protocol/client_event_dispatcher.cc",
+      "$protocol/client_event_dispatcher.h",
       "$protocol/webrtc_connection_to_host.cc",
       "$protocol/webrtc_connection_to_host.h",
+      "$protocol/webrtc_video_renderer_adapter.cc",
+      "$protocol/webrtc_video_renderer_adapter.h",
     ]
     outputs = [
       "$target_gen_dir/viewer_client.cc",
@@ -55,6 +59,10 @@ if (is_win || is_linux || is_mac) {
       "$target_gen_dir/viewer_ftl_signal_strategy.cc",
       "$target_gen_dir/viewer_connection.cc",
       "$target_gen_dir/viewer_connection.h",
+      "$target_gen_dir/viewer_video_adapter.cc",
+      "$target_gen_dir/viewer_video_adapter.h",
+      "$target_gen_dir/viewer_event_dispatcher.cc",
+      "$target_gen_dir/viewer_event_dispatcher.h",
       "$target_gen_dir/viewer_frame_consumer.cc",
     ]
     args = [
@@ -63,14 +71,6 @@ if (is_win || is_linux || is_mac) {
       rebase_path(ftl, root_build_dir),
     ]
     if (is_win && wrd_windows_h264) {
-      inputs += [
-        "$protocol/webrtc_video_renderer_adapter.cc",
-        "$protocol/webrtc_video_renderer_adapter.h",
-      ]
-      outputs += [
-        "$target_gen_dir/viewer_video_adapter.cc",
-        "$target_gen_dir/viewer_video_adapter.h",
-      ]
       args += [ "--native-video" ]
     }
   }
@@ -139,6 +139,7 @@ if (is_win || is_linux || is_mac) {
     configs += [ "//remote_desktop:product_version" ]
     sources = [
       "$target_gen_dir/viewer_client.cc",
+      "$target_gen_dir/viewer_event_dispatcher.cc",
       "$target_gen_dir/viewer_ftl_signal_strategy.cc",
       "$target_gen_dir/viewer_connection.cc",
       "//remoting/client/common/client_status_observer.h",
@@ -148,6 +149,9 @@ if (is_win || is_linux || is_mac) {
       "session_clipboard.h",
       "signaling_drain.cc",
       "signaling_drain.h",
+      "$target_gen_dir/viewer_video_adapter.cc",
+      "video_stats.cc",
+      "video_stats.h",
       "viewer.cc",
       "viewer.h",
       "viewer_window.h",
@@ -182,6 +186,7 @@ if (is_win || is_linux || is_mac) {
       "//remoting/signaling",
       "//services/network:network_service",
       "//services/network/public/cpp",
+      "//third_party/libyuv",
       "//third_party/webrtc_overrides:webrtc_component",
     ]
     if (!is_win) {
@@ -194,14 +199,13 @@ if (is_win || is_linux || is_mac) {
         "win/quality_menu.h",
         "win/video_feedback.cc",
         "win/video_feedback.h",
+        "win/viewer_menu.h",
         "win/viewer_window.cc",
       ]
       if (wrd_windows_h264) {
         defines = [ "WRD_NATIVE_VIDEO" ]
-        sources += [ "$target_gen_dir/viewer_video_adapter.cc" ]
         deps += [
           "//remote_desktop/viewer/win/h264:decoder",
-          "//third_party/libyuv",
         ]
       }
       libs = [ "winmm.lib" ]

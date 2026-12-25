@@ -102,13 +102,18 @@ webrtc::scoped_refptr<I420Buffer> ReadPicture(GstSample* sample) {
 
 class GstDecoder final : public VideoDecoder {
  public:
-  GstDecoder(bool av1, bool hardware, std::optional<unsigned> stop_after)
-      : av1_(av1), hardware_(hardware), stop_after_(stop_after) {}
+  GstDecoder(DecodeCodec codec,
+             bool hardware,
+             std::optional<unsigned> stop_after)
+      : codec_(codec), hardware_(hardware), stop_after_(stop_after) {}
   ~GstDecoder() override { Release(); }
 
   bool Configure(const Settings&) override {
     Close();
-    name_ = hardware_ ? (av1_ ? "vaav1dec" : "vah264dec") : "avdec_h264";
+    name_ = hardware_ ? (codec_ == DecodeCodec::kVp9   ? "vavp9dec"
+                         : codec_ == DecodeCodec::kAv1 ? "vaav1dec"
+                                                       : "vah264dec")
+                      : "avdec_h264";
     if (hardware_ &&
         (stop_after_ == 0 || !HasGStreamerElement(name_.c_str(), "va"))) {
       Fail("unavailable");
@@ -117,13 +122,17 @@ class GstDecoder final : public VideoDecoder {
     // Set fixed compressed caps on appsrc. The parser extracts dimensions
     // from the sequence headers before negotiating the VA device's caps.
     const char* input =
-        av1_ ? "video/x-av1,stream-format=obu-stream,alignment=tu"
-             : "video/x-h264,stream-format=byte-stream,alignment=au";
+        codec_ == DecodeCodec::kVp9 ? "video/x-vp9"
+        : codec_ == DecodeCodec::kAv1
+            ? "video/x-av1,stream-format=obu-stream,alignment=tu"
+            : "video/x-h264,stream-format=byte-stream,alignment=au";
     std::string config =
         std::string("appsrc name=input is-live=true format=time caps=\"") +
         input + "\"";
     if (hardware_) {
-      config += av1_ ? " ! av1parse" : " ! h264parse";
+      config += codec_ == DecodeCodec::kVp9   ? " ! vp9parse"
+                : codec_ == DecodeCodec::kAv1 ? " ! av1parse"
+                                              : " ! h264parse";
     }
     config += " ! " + name_ + " name=decoder";
     if (!hardware_) {
@@ -171,7 +180,7 @@ class GstDecoder final : public VideoDecoder {
     // GstMemory its own reference to the WebRTC payload.
     auto bytes = image.GetEncodedData();
     size_t payload_size = image.size();
-    if (hardware_ && !av1_ && key) {
+    if (hardware_ && codec_ == DecodeCodec::kH264 && key) {
       if (auto adjusted = PrepareVaH264Keyframe(image)) {
         bytes = std::move(adjusted);
         payload_size = bytes->size();
@@ -212,7 +221,8 @@ class GstDecoder final : public VideoDecoder {
     // A VA H.264 decoder can keep a decoded reference picture in its DPB
     // until the next access unit. Let WebRTC supply that input and correlate
     // every output with the original RTP metadata, even if several are ready.
-    const bool can_buffer = hardware_ && !av1_ && frames_ > 0;
+    const bool can_buffer =
+        hardware_ && codec_ == DecodeCodec::kH264 && frames_ > 0;
     auto* sample = gst_app_sink_try_pull_sample(
         output_, (can_buffer ? 32 : 750) * GST_MSECOND);
     const bool stalled = !sample;
@@ -243,7 +253,8 @@ class GstDecoder final : public VideoDecoder {
     return WEBRTC_VIDEO_CODEC_OK;
   }
   DecoderInfo GetDecoderInfo() const override {
-    return {hardware_ ? "VA-API" : "GStreamer-software", hardware_};
+    return {hardware_ ? "VA-API" : "GStreamer-software",
+            hardware_ && frames_ != 0};
   }
   int32_t Release() override {
     Close();
@@ -336,8 +347,8 @@ class GstDecoder final : public VideoDecoder {
     pending_.clear();
     last_refresh_ = {};
   }
-  const char* Codec() const { return av1_ ? "AV1" : "H264"; }
-  const bool av1_;
+  const char* Codec() const { return DecodeCodecName(codec_); }
+  const DecodeCodec codec_;
   const bool hardware_;
   const std::optional<unsigned> stop_after_;
   std::string name_;
@@ -350,52 +361,6 @@ class GstDecoder final : public VideoDecoder {
   unsigned frames_ = 0;
   uint32_t last_rtp_ = 0;
   uint64_t ticks_ = 0;
-};
-
-// A fresh dav1d instance needs a keyframe even when the VA failure was on a
-// delta frame. Report the first software picture only after actual output.
-class SoftwareAv1 final : public VideoDecoder,
-                          private webrtc::DecodedImageCallback {
- public:
-  explicit SoftwareAv1(std::unique_ptr<VideoDecoder> decoder)
-      : decoder_(std::move(decoder)) {}
-  bool Configure(const Settings& settings) override {
-    first_ = true;
-    return decoder_->Configure(settings) &&
-           decoder_->RegisterDecodeCompleteCallback(this) ==
-               WEBRTC_VIDEO_CODEC_OK;
-  }
-  int32_t RegisterDecodeCompleteCallback(
-      webrtc::DecodedImageCallback* cb) override {
-    callback_ = cb;
-    return WEBRTC_VIDEO_CODEC_OK;
-  }
-  int32_t Decode(const webrtc::EncodedImage& image, int64_t time) override {
-    if (!callback_ ||
-        (first_ && image.FrameType() != VideoFrameType::kVideoFrameKey)) {
-      return WEBRTC_VIDEO_CODEC_ERROR;
-    }
-    return decoder_->Decode(image, time);
-  }
-  DecoderInfo GetDecoderInfo() const override {
-    return decoder_->GetDecoderInfo();
-  }
-  int32_t Release() override {
-    callback_ = nullptr;
-    return decoder_->Release();
-  }
-
- private:
-  int32_t Decoded(webrtc::VideoFrame& frame) override {
-    if (first_) {
-      Status("VIDEO_DECODER codec=AV1 backend=dav1d");
-      first_ = false;
-    }
-    return callback_->Decoded(frame);
-  }
-  const std::unique_ptr<VideoDecoder> decoder_;
-  raw_ptr<webrtc::DecodedImageCallback> callback_ = nullptr;
-  bool first_ = true;
 };
 
 class Factory final : public webrtc::VideoDecoderFactory {
@@ -422,24 +387,30 @@ class Factory final : public webrtc::VideoDecoderFactory {
     if (h264_only_ && !format.IsSameCodec(DesktopH264Format())) {
       return nullptr;
     }
-    const bool av1 = format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0());
+    const auto codec =
+        format.IsSameCodec(webrtc::SdpVideoFormat::AV1Profile0())
+            ? DecodeCodec::kAv1
+        : format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0())
+            ? DecodeCodec::kVp9
+            : DecodeCodec::kH264;
     std::unique_ptr<VideoDecoder> sw;
     if (format.IsSameCodec(DesktopH264Format()) && HasH264Software()) {
-      sw = std::make_unique<GstDecoder>(false, false, std::nullopt);
+      sw =
+          std::make_unique<GstDecoder>(DecodeCodec::kH264, false, std::nullopt);
     } else {
       sw = builtin_->Create(env, format);
       if (!sw) {
         return nullptr;
       }
-      if (av1) {
-        sw = std::make_unique<SoftwareAv1>(std::move(sw));
+      if (codec != DecodeCodec::kH264) {
+        sw = SoftwareFallbackDecoder(codec, std::move(sw));
       } else if (!format.IsSameCodec(DesktopH264Format())) {
-        return TrackVp9Decoder(format, std::move(sw));
+        return sw;
       }
     }
     return webrtc::CreateVideoDecoderSoftwareFallbackWrapper(
         env, std::move(sw),
-        std::make_unique<GstDecoder>(av1, true, stop_after_));
+        std::make_unique<GstDecoder>(codec, true, stop_after_));
   }
 
  private:

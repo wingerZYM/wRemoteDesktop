@@ -259,7 +259,7 @@ class UI:
         self.command(picker, 1)
         self.wait(lambda: dest.is_file() and zipfile.is_zipfile(dest))
         with zipfile.ZipFile(dest) as archive:
-            allowed = {"manifest.json", "system.json", "session.json", "events.jsonl", "video_samples.jsonl"}
+            allowed = {"manifest.json", "system.json", "session.json", "events.jsonl", "video_samples.jsonl", "performance.jsonl"}
             names = archive.namelist()
             require(len(set(names)) == len(names) and set(names) <= allowed
                     and json.loads(archive.read("manifest.json"))["contains_raw_logs"] is False
